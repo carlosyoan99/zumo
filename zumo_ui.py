@@ -183,6 +183,9 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._max_parallel = int(self.cfg.get("max_parallel", 2) or 2)
         if self._max_parallel < 1: self._max_parallel = 1
         if self._max_parallel > 6: self._max_parallel = 6
+        self._cookie_opts = list(COOKIE_BROWSERS)
+        self._parallel_opts = [("1","1 (una a la vez)"),("2","2"),("3","3"),("4","4")]
+        self._pref_folder_row = None
 
         self._mode = self.cfg.get("mode", "video")
         if self._mode not in {m for m, _ in MODES}:
@@ -226,6 +229,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             action.connect("activate", lambda *_: callback())
             group.add_action(action)
 
+        add("preferences", self._show_preferences)
         add("check-updates", lambda: self._check_updates_async(announce=True))
         add("open-folder", self._on_open_download_folder)
         add("quick-add", self._on_quick_add)
@@ -240,11 +244,13 @@ class ZumoWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         section1 = Gio.Menu()
-        section1.append("Buscar actualización de yt-dlp", "win.check-updates")
-        section1.append("Abrir carpeta de descargas", "win.open-folder")
+        section1.append("Configuración", "win.preferences")
         section1.append("Agregar varias URLs…", "win.quick-add")
-        section1.append("Exportar configuración…", "win.export-config")
-        section1.append("Importar configuración…", "win.import-config")
+        section2b = Gio.Menu()
+        section2b.append("Buscar actualización de yt-dlp", "win.check-updates")
+        section2b.append("Exportar configuración…", "win.export-config")
+        section2b.append("Importar configuración…", "win.import-config")
+        menu.append_section(None, section2b)
         menu.append_section(None, section1)
         section2 = Gio.Menu()
         section2.append("Acerca de Zumo", "win.about")
@@ -480,87 +486,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         format_group.add(self.playlist_row)
         page.append(format_group)
 
-        # --- Opciones ----------------------------------------------------- #
-        options_group = Adw.PreferencesGroup(title="Opciones")
-        self.embed_row = Adw.SwitchRow(
-            title="Incrustar miniatura y metadatos",
-            subtitle="Añade carátula, título y capítulos al archivo",
-            active=bool(self.cfg.get("embed_metadata", True)),
-        )
-        self.embed_row.connect("notify::active", self._on_option_changed)
-        options_group.add(self.embed_row)
-
-        self.subs_row = Adw.SwitchRow(
-            title="Subtítulos en español",
-            subtitle="Se incrustan en el vídeo cuando están disponibles",
-            active=bool(self.cfg.get("subtitles", False)),
-        )
-        self.subs_row.connect("notify::active", self._on_option_changed)
-        options_group.add(self.subs_row)
-
-        self.cookies_row = Adw.ComboRow(title="Cookies del navegador")
-        self.cookies_row.set_subtitle("Úsalo si YouTube pide iniciar sesión o anti-bot")
-        self._cookie_opts = list(COOKIE_BROWSERS)
-        self.cookies_row.set_model(Gtk.StringList.new([label for _, label in self._cookie_opts]))
-        current = str(self.cfg.get("cookies_browser", ""))
-        selected = 0
-        for i, (value, _) in enumerate(self._cookie_opts):
-            if value == current:
-                selected = i
-                break
-        self.cookies_row.set_selected(selected)
-        self.cookies_row.connect("notify::selected", self._on_cookies_changed)
-        options_group.add(self.cookies_row)
-
-        self.cookies_file_row = Adw.ActionRow(title="Archivo cookies.txt (opcional)")
-        self.cookies_file_row.set_subtitle(str(self.cfg.get("cookies_file") or "Ninguno"))
-        self.cookies_file_btn = Gtk.Button(label="Elegir…", valign=Gtk.Align.CENTER)
-        self.cookies_file_btn.add_css_class("flat")
-        self.cookies_file_btn.connect("clicked", lambda *_: self._on_choose_cookies_file())
-        self.cookies_file_clear = Gtk.Button(icon_name="edit-clear-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Quitar archivo")
-        self.cookies_file_clear.add_css_class("flat")
-        self.cookies_file_clear.connect("clicked", lambda *_: self._clear_cookies_file())
-        self.cookies_file_row.add_suffix(self.cookies_file_clear)
-        self.cookies_file_row.add_suffix(self.cookies_file_btn)
-        options_group.add(self.cookies_file_row)
-
-        self.parallel_row = Adw.ComboRow(title="Descargas simultáneas")
-        self.parallel_row.set_subtitle("Límite para la cola de descargas")
-        self._parallel_opts = [("1","1 (una a la vez)"),("2","2"),("3","3"),("4","4")]
-        self.parallel_row.set_model(Gtk.StringList.new([l for _,l in self._parallel_opts]))
-        sel = 1
-        for i,(v,_) in enumerate(self._parallel_opts):
-            if int(v) == int(self._max_parallel): sel = i
-        self.parallel_row.set_selected(sel)
-        self.parallel_row.connect("notify::selected", self._on_parallel_changed)
-        options_group.add(self.parallel_row)
-
-        self.notify_row = Adw.SwitchRow(
-            title="Notificar al terminar",
-            subtitle="Muestra una notificación del sistema",
-            active=bool(self.cfg.get("notify_done", True)),
-        )
-        self.notify_row.connect("notify::active", self._on_option_changed)
-        options_group.add(self.notify_row)
-
-        self.open_done_row = Adw.SwitchRow(
-            title="Abrir carpeta al terminar",
-            subtitle="Abre la carpeta cuando una descarga finaliza",
-            active=bool(self.cfg.get("open_folder_done", False)),
-        )
-        self.open_done_row.connect("notify::active", self._on_option_changed)
-        options_group.add(self.open_done_row)
-
-        self.speed_row = Adw.EntryRow(title="Límite de velocidad (opcional, ej. 2M, 500K)")
-        self.speed_row.set_text(str(self.cfg.get("speed_limit", "")))
-        self.speed_row.connect("changed", self._on_speed_changed)
-        options_group.add(self.speed_row)
-
-        self.template_row = Adw.EntryRow(title="Plantilla de nombre (avanzado)")
-        self.template_row.set_text(str(self.cfg.get("filename_template", "")))
-        self.template_row.connect("changed", self._on_template_changed)
-        options_group.add(self.template_row)
-        page.append(options_group)
+        # (Configuración movida al menú → Configuración)
 
         # --- Destino ------------------------------------------------------ #
         dest_group = Adw.PreferencesGroup(title="Guardar en")
@@ -828,7 +754,13 @@ class ZumoWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _update_folder_row(self) -> None:
-        self.dir_row.set_subtitle(_pretty_path(self.cfg["download_dir"]))
+        pretty = _pretty_path(self.cfg["download_dir"])
+        self.dir_row.set_subtitle(pretty)
+        if getattr(self, "_pref_folder_row", None) is not None:
+            try:
+                self._pref_folder_row.set_subtitle(pretty)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ #
     # Entrada de URL
@@ -1084,13 +1016,15 @@ class ZumoWindow(Adw.ApplicationWindow):
                 return
             self.cfg["cookies_file"] = path
             save_config(self.cfg)
-            self.cookies_file_row.set_subtitle(_pretty_path(path))
+            if hasattr(self, "cookies_file_row"):
+                self.cookies_file_row.set_subtitle(_pretty_path(path))
         dialog.open(self, None, done)
 
     def _clear_cookies_file(self) -> None:
         self.cfg["cookies_file"] = ""
         save_config(self.cfg)
-        self.cookies_file_row.set_subtitle("Ninguno")
+        if hasattr(self, "cookies_file_row"):
+            self.cookies_file_row.set_subtitle("Ninguno")
 
     def _on_speed_changed(self, row: Adw.EntryRow) -> None:
         self.cfg["speed_limit"] = row.get_text().strip()
@@ -1144,8 +1078,8 @@ class ZumoWindow(Adw.ApplicationWindow):
                     container=self._selected_container(),
                     download_dir=self.cfg["download_dir"],
                     playlist=False,
-                    embed_metadata=bool(self.embed_row.get_active()),
-                    subtitles=bool(self.subs_row.get_active() and self._mode != "audio"),
+                    embed_metadata=bool(self.cfg.get("embed_metadata", True)),
+                    subtitles=bool(self.cfg.get("subtitles", False) and self._mode != "audio"),
                     cookies_browser=str(self.cfg.get("cookies_browser", "")),
                     cookies_file=str(self.cfg.get("cookies_file", "")),
                     speed_limit=str(self.cfg.get("speed_limit", "")),
@@ -1203,7 +1137,10 @@ class ZumoWindow(Adw.ApplicationWindow):
         dialog.open(self, None, done)
 
     def _selected_cookies_browser(self) -> str:
-        idx = self.cookies_row.get_selected()
+        row = getattr(self, "cookies_row", None)
+        if row is None:
+            return str(self.cfg.get("cookies_browser", ""))
+        idx = row.get_selected()
         if 0 <= idx < len(self._cookie_opts):
             return self._cookie_opts[idx][0]
         return ""
@@ -1289,6 +1226,118 @@ class ZumoWindow(Adw.ApplicationWindow):
         _open_uri(folder.as_uri())
 
     # ------------------------------------------------------------------ #
+    # Configuración
+    # ------------------------------------------------------------------ #
+    def _show_preferences(self) -> None:
+        dialog = Adw.PreferencesDialog(title="Configuración")
+        dialog.set_content_width(640)
+        dialog.set_content_height(560)
+
+        page = Adw.PreferencesPage(title="General", icon_name="emblem-system-symbolic")
+        dialog.add(page)
+
+        # Descargas
+        g_dl = Adw.PreferencesGroup(title="Descargas")
+        page.add(g_dl)
+
+        folder_row = Adw.ActionRow(title="Carpeta de descargas", subtitle=_pretty_path(self.cfg["download_dir"]))
+        folder_btn = Gtk.Button(label="Cambiar…", valign=Gtk.Align.CENTER)
+        folder_btn.add_css_class("flat")
+        folder_btn.connect("clicked", lambda *_: self._on_choose_folder())
+        folder_row.add_suffix(folder_btn)
+        folder_row.set_activatable_widget(folder_btn)
+        g_dl.add(folder_row)
+        # keep reference so _on_choose_folder updates both
+        self._pref_folder_row = folder_row
+
+        self._parallel_opts = [("1","1 (una a la vez)"),("2","2"),("3","3"),("4","4")]
+        parallel_row = Adw.ComboRow(title="Descargas simultáneas", subtitle="Límite para la cola de descargas")
+        parallel_row.set_model(Gtk.StringList.new([l for _,l in self._parallel_opts]))
+        sel = 1
+        for i,(v,_) in enumerate(self._parallel_opts):
+            if int(v) == int(self._max_parallel): sel = i
+        parallel_row.set_selected(sel)
+        parallel_row.connect("notify::selected", self._on_parallel_changed)
+        g_dl.add(parallel_row)
+        self.parallel_row = parallel_row
+
+        speed_row = Adw.EntryRow(title="Límite de velocidad (opcional, ej. 2M, 500K)")
+        speed_row.set_text(str(self.cfg.get("speed_limit", "")))
+        speed_row.connect("changed", self._on_speed_changed)
+        g_dl.add(speed_row)
+        self.speed_row = speed_row
+
+        template_row = Adw.EntryRow(title="Plantilla de nombre (avanzado)")
+        template_row.set_text(str(self.cfg.get("filename_template", "")))
+        template_row.connect("changed", self._on_template_changed)
+        g_dl.add(template_row)
+        self.template_row = template_row
+
+        notify_row = Adw.SwitchRow(title="Notificar al terminar", subtitle="Muestra una notificación del sistema",
+                                   active=bool(self.cfg.get("notify_done", True)))
+        notify_row.connect("notify::active", self._on_option_changed)
+        g_dl.add(notify_row)
+        self.notify_row = notify_row
+
+        open_done_row = Adw.SwitchRow(title="Abrir carpeta al terminar", subtitle="Abre la carpeta cuando una descarga finaliza",
+                                       active=bool(self.cfg.get("open_folder_done", False)))
+        open_done_row.connect("notify::active", self._on_option_changed)
+        g_dl.add(open_done_row)
+        self.open_done_row = open_done_row
+
+        # Contenido
+        g_content = Adw.PreferencesGroup(title="Contenido")
+        page.add(g_content)
+
+        embed_row = Adw.SwitchRow(title="Incrustar miniatura y metadatos",
+                                  subtitle="Añade carátula, título y capítulos al archivo",
+                                  active=bool(self.cfg.get("embed_metadata", True)))
+        embed_row.connect("notify::active", self._on_option_changed)
+        g_content.add(embed_row)
+        self.embed_row = embed_row
+
+        subs_row = Adw.SwitchRow(title="Subtítulos en español",
+                                 subtitle="Se incrustan en el vídeo cuando están disponibles",
+                                 active=bool(self.cfg.get("subtitles", False)))
+        subs_row.connect("notify::active", self._on_option_changed)
+        g_content.add(subs_row)
+        self.subs_row = subs_row
+
+        # Autenticación / cookies
+        g_auth = Adw.PreferencesGroup(title="Autenticación (YouTube y otros)")
+        page.add(g_auth)
+
+        self._cookie_opts = list(COOKIE_BROWSERS)
+        cookies_row = Adw.ComboRow(title="Cookies del navegador")
+        cookies_row.set_subtitle("Úsalo si YouTube pide iniciar sesión o anti-bot")
+        cookies_row.set_model(Gtk.StringList.new([label for _, label in self._cookie_opts]))
+        current = str(self.cfg.get("cookies_browser", ""))
+        selected = 0
+        for i, (value, _) in enumerate(self._cookie_opts):
+            if value == current:
+                selected = i
+                break
+        cookies_row.set_selected(selected)
+        cookies_row.connect("notify::selected", self._on_cookies_changed)
+        g_auth.add(cookies_row)
+        self.cookies_row = cookies_row
+
+        cookies_file_row = Adw.ActionRow(title="Archivo cookies.txt (opcional)")
+        cookies_file_row.set_subtitle(str(self.cfg.get("cookies_file") or "Ninguno"))
+        cookies_file_btn = Gtk.Button(label="Elegir…", valign=Gtk.Align.CENTER)
+        cookies_file_btn.add_css_class("flat")
+        cookies_file_btn.connect("clicked", lambda *_: self._on_choose_cookies_file())
+        cookies_file_clear = Gtk.Button(icon_name="edit-clear-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Quitar archivo")
+        cookies_file_clear.add_css_class("flat")
+        cookies_file_clear.connect("clicked", lambda *_: self._clear_cookies_file())
+        cookies_file_row.add_suffix(cookies_file_clear)
+        cookies_file_row.add_suffix(cookies_file_btn)
+        g_auth.add(cookies_file_row)
+        self.cookies_file_row = cookies_file_row
+
+        dialog.present(self)
+
+    # ------------------------------------------------------------------ #
     # Descarga / cola
     # ------------------------------------------------------------------ #
     def _set_download_controls_sensitive(self, sensitive: bool) -> None:
@@ -1296,8 +1345,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         # poder agregar más descargas; solo bloqueamos al analizar.
         widgets = (
             self.url_entry, self.paste_btn, self.analyze_btn, self.mode_group,
-            self.quality_row, self.format_row, self.playlist_row, self.embed_row,
-            self.subs_row, self.dir_btn, self.cookies_row, self.parallel_row,
+            self.quality_row, self.format_row, self.playlist_row, self.dir_btn,
         )
         for widget in widgets:
             widget.set_sensitive(sensitive)
@@ -1323,8 +1371,8 @@ class ZumoWindow(Adw.ApplicationWindow):
             container=container,
             download_dir=self.cfg["download_dir"],
             playlist=bool(self.media.is_playlist and self.playlist_row.get_active()),
-            embed_metadata=bool(self.embed_row.get_active()),
-            subtitles=bool(self.subs_row.get_active() and mode != "audio"),
+            embed_metadata=bool(self.cfg.get("embed_metadata", True)),
+            subtitles=bool(self.cfg.get("subtitles", False) and mode != "audio"),
             cookies_browser=str(self.cfg.get("cookies_browser", "")),
             cookies_file=str(self.cfg.get("cookies_file", "")),
             speed_limit=str(self.cfg.get("speed_limit", "")),
