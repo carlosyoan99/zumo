@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -151,7 +151,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "subtitles": False,
     "mode": "video",
     "cookies_browser": "",
+    "cookies_file": "",
     "max_parallel": 2,
+    "notify_done": True,
+    "open_folder_done": False,
+    "last_quality": "best",
+    "last_video_container": "mp4",
+    "last_audio_format": "mp3_192",
 }
 
 COOKIE_BROWSERS: list[tuple[str, str]] = [
@@ -181,6 +187,9 @@ def load_config() -> dict[str, Any]:
         cfg["mode"] = "video"
     if cfg.get("cookies_browser") not in COOKIE_BROWSER_IDS:
         cfg["cookies_browser"] = ""
+    if not isinstance(cfg.get("cookies_file"), str):
+        cfg["cookies_file"] = ""
+    cfg["max_parallel"] = max(1, min(6, int(cfg.get("max_parallel", 2) or 2)))
     return cfg
 
 
@@ -237,7 +246,7 @@ class _SilentLogger:
     def error(self, msg: str) -> None: ...
 
 
-def _analysis_opts(cookies_browser: str = "") -> dict[str, Any]:
+def _analysis_opts(cookies_browser: str = "", cookies_file: str = "") -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -247,7 +256,9 @@ def _analysis_opts(cookies_browser: str = "") -> dict[str, Any]:
         "retries": 3,
         "logger": _SilentLogger(),
     }
-    if cookies_browser:
+    if cookies_file:
+        opts["cookiefile"] = cookies_file
+    elif cookies_browser:
         opts["cookiesfrombrowser"] = (cookies_browser,)
     return opts
 
@@ -297,11 +308,11 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def analyze(url: str, cookies_browser: str = "") -> MediaInfo:
+def analyze(url: str, cookies_browser: str = "", cookies_file: str = "") -> MediaInfo:
     """Extrae la información del vídeo o playlist sin descargar nada."""
     url = normalize_url(url)
     try:
-        with YoutubeDL(_analysis_opts(cookies_browser)) as ydl:
+        with YoutubeDL(_analysis_opts(cookies_browser, cookies_file)) as ydl:
             probe = ydl.extract_info(url, download=False)
     except UserFacingError:
         raise
@@ -321,7 +332,7 @@ def analyze(url: str, cookies_browser: str = "") -> MediaInfo:
         # Extraer el primer vídeo completo para conocer sus formatos reales.
         rep: dict[str, Any] | None = None
         try:
-            opts = {**_analysis_opts(cookies_browser), "extract_flat": False, "playlist_items": "1"}
+            opts = {**_analysis_opts(cookies_browser, cookies_file), "extract_flat": False, "playlist_items": "1"}
             with YoutubeDL(opts) as ydl2:
                 first_info = ydl2.extract_info(url, download=False)
             if first_info:
@@ -437,6 +448,7 @@ class DownloadRequest:
     embed_metadata: bool = True
     subtitles: bool = False
     cookies_browser: str = ""
+    cookies_file: str = ""
 
     @property
     def summary(self) -> str:
@@ -560,7 +572,9 @@ class DownloadJob:
             "progress_hooks": [self._progress_hook],
             "postprocessor_hooks": [self._pp_hook],
         }
-        if req.cookies_browser:
+        if req.cookies_file:
+            opts["cookiefile"] = req.cookies_file
+        elif req.cookies_browser:
             opts["cookiesfrombrowser"] = (req.cookies_browser,)
 
         postprocessors: list[dict[str, Any]] = []

@@ -11,8 +11,9 @@ Aplicación de escritorio (GTK 4 + libadwaita) para descargar vídeo y audio con
 - Playlists (completa o solo el primer vídeo).
 - Cola de descargas con límite de descargas simultáneas.
 - Progreso real (%, velocidad, ETA), cancelar, abrir archivo/carpeta.
+- Opciones de día a día: recordar última calidad/formato, notificación al terminar, abrir carpeta al terminar, limpiar completadas.
 - Metadatos/miniatura incrustados y subtítulos en español (opcional).
-- Cookies del navegador (útil cuando YouTube pide verificación anti-bot).
+- Cookies del navegador o archivo `cookies.txt` (útil cuando YouTube pide verificación anti-bot).
 - Aviso de actualizaciones de yt-dlp y actualización desde la app (sin sudo, en el perfil del usuario).
 
 ## Requisitos (Linux)

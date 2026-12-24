@@ -498,6 +498,18 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.cookies_row.connect("notify::selected", self._on_cookies_changed)
         options_group.add(self.cookies_row)
 
+        self.cookies_file_row = Adw.ActionRow(title="Archivo cookies.txt (opcional)")
+        self.cookies_file_row.set_subtitle(str(self.cfg.get("cookies_file") or "Ninguno"))
+        self.cookies_file_btn = Gtk.Button(label="Elegir…", valign=Gtk.Align.CENTER)
+        self.cookies_file_btn.add_css_class("flat")
+        self.cookies_file_btn.connect("clicked", lambda *_: self._on_choose_cookies_file())
+        self.cookies_file_clear = Gtk.Button(icon_name="edit-clear-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Quitar archivo")
+        self.cookies_file_clear.add_css_class("flat")
+        self.cookies_file_clear.connect("clicked", lambda *_: self._clear_cookies_file())
+        self.cookies_file_row.add_suffix(self.cookies_file_clear)
+        self.cookies_file_row.add_suffix(self.cookies_file_btn)
+        options_group.add(self.cookies_file_row)
+
         self.parallel_row = Adw.ComboRow(title="Descargas simultáneas")
         self.parallel_row.set_subtitle("Límite para la cola de descargas")
         self._parallel_opts = [("1","1 (una a la vez)"),("2","2"),("3","3"),("4","4")]
@@ -508,6 +520,22 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.parallel_row.set_selected(sel)
         self.parallel_row.connect("notify::selected", self._on_parallel_changed)
         options_group.add(self.parallel_row)
+
+        self.notify_row = Adw.SwitchRow(
+            title="Notificar al terminar",
+            subtitle="Muestra una notificación del sistema",
+            active=bool(self.cfg.get("notify_done", True)),
+        )
+        self.notify_row.connect("notify::active", self._on_option_changed)
+        options_group.add(self.notify_row)
+
+        self.open_done_row = Adw.SwitchRow(
+            title="Abrir carpeta al terminar",
+            subtitle="Abre la carpeta cuando una descarga finaliza",
+            active=bool(self.cfg.get("open_folder_done", False)),
+        )
+        self.open_done_row.connect("notify::active", self._on_option_changed)
+        options_group.add(self.open_done_row)
         page.append(options_group)
 
         # --- Destino ------------------------------------------------------ #
@@ -635,6 +663,10 @@ class ZumoWindow(Adw.ApplicationWindow):
 
         # --- Cola --------------------------------------------------------- #
         self.queue_group = Adw.PreferencesGroup(title="Cola de descargas", visible=False, margin_top=2)
+        clear_btn = Gtk.Button(label="Limpiar completadas", valign=Gtk.Align.CENTER)
+        clear_btn.add_css_class("flat")
+        clear_btn.connect("clicked", lambda *_: self._clear_finished_queue())
+        self.queue_group.set_header_suffix(clear_btn)
         self.queue_hint = Adw.ActionRow(title="No hay descargas en cola")
         self.queue_hint.add_css_class("dim-label")
         self.queue_group.add(self.queue_hint)
@@ -743,10 +775,11 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("empty")
 
         cookies_browser = self.cfg.get("cookies_browser", "")
+        cookies_file = self.cfg.get("cookies_file", "")
 
         def worker() -> None:
             try:
-                media = analyze(url, cookies_browser=cookies_browser)
+                media = analyze(url, cookies_browser=cookies_browser, cookies_file=cookies_file)
                 GLib.idle_add(self._finish_analysis, seq, media, None)
             except UserFacingError as exc:
                 GLib.idle_add(self._finish_analysis, seq, None, str(exc))
@@ -800,7 +833,11 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._quality_opts = quality_choices(media.heights)
         self._setting_widgets = True
         self.quality_row.set_model(Gtk.StringList.new([label for _, label in self._quality_opts]))
-        self.quality_row.set_selected(0)
+        want_q = str(self.cfg.get("last_quality", "best"))
+        sel = 0
+        for i,(v,_) in enumerate(self._quality_opts):
+            if v == want_q: sel = i; break
+        self.quality_row.set_selected(sel)
         self._setting_widgets = False
 
         # Playlist
@@ -868,7 +905,11 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._format_opts = container_choices(self._mode)
         self._setting_widgets = True
         self.format_row.set_model(Gtk.StringList.new([label for _, label in self._format_opts]))
-        self.format_row.set_selected(0)
+        want = str(self.cfg.get("last_audio_format" if self._mode == "audio" else "last_video_container", ""))
+        sel = 0
+        for i,(v,_) in enumerate(self._format_opts):
+            if v == want: sel = i; break
+        self.format_row.set_selected(sel)
         self._setting_widgets = False
         self._update_download_label()
 
@@ -887,11 +928,19 @@ class ZumoWindow(Adw.ApplicationWindow):
     def _on_quality_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         if self._setting_widgets:
             return
+        self.cfg["last_quality"] = self._selected_quality()
+        save_config(self.cfg)
         self._update_download_label()
 
     def _on_format_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         if self._setting_widgets:
             return
+        val = self._selected_container()
+        if self._mode == "audio":
+            self.cfg["last_audio_format"] = val
+        else:
+            self.cfg["last_video_container"] = val
+        save_config(self.cfg)
         self._update_download_label()
 
     def _on_option_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
@@ -899,7 +948,33 @@ class ZumoWindow(Adw.ApplicationWindow):
             self.cfg["embed_metadata"] = bool(row.get_active())
         elif row is self.subs_row:
             self.cfg["subtitles"] = bool(row.get_active())
+        elif hasattr(self, 'notify_row') and row is self.notify_row:
+            self.cfg["notify_done"] = bool(row.get_active())
+        elif hasattr(self, 'open_done_row') and row is self.open_done_row:
+            self.cfg["open_folder_done"] = bool(row.get_active())
         save_config(self.cfg)
+
+    def _on_choose_cookies_file(self) -> None:
+        dialog = Gtk.FileDialog(title="Elegir archivo cookies.txt", modal=True)
+        def done(dlg: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            try:
+                f = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if f is None:
+                return
+            path = f.get_path()
+            if not path:
+                return
+            self.cfg["cookies_file"] = path
+            save_config(self.cfg)
+            self.cookies_file_row.set_subtitle(_pretty_path(path))
+        dialog.open(self, None, done)
+
+    def _clear_cookies_file(self) -> None:
+        self.cfg["cookies_file"] = ""
+        save_config(self.cfg)
+        self.cookies_file_row.set_subtitle("Ninguno")
 
     def _selected_cookies_browser(self) -> str:
         idx = self.cookies_row.get_selected()
@@ -1025,6 +1100,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             embed_metadata=bool(self.embed_row.get_active()),
             subtitles=bool(self.subs_row.get_active() and mode != "audio"),
             cookies_browser=str(self.cfg.get("cookies_browser", "")),
+            cookies_file=str(self.cfg.get("cookies_file", "")),
         )
         self._enqueue(request)
 
@@ -1206,6 +1282,8 @@ class ZumoWindow(Adw.ApplicationWindow):
             self._last_paths = paths
         self._add_history(title, paths, summary, size)
         self._notify_done(title)
+        if self.cfg.get("open_folder_done") and paths:
+            self._open_file(str(Path(paths[0]).parent))
         self._item_finished(item)
 
     def _finish_item_failure(self, item: QueueItem, state: str, title: str, message: str, detail: str) -> None:
@@ -1261,6 +1339,19 @@ class ZumoWindow(Adw.ApplicationWindow):
                 self._open_file(str(target))
                 return
         self._on_open_download_folder()
+
+    def _clear_finished_queue(self) -> None:
+        remaining = []
+        for item in self.queue_items:
+            if item.status in ("done", "error", "cancelled"):
+                if item.row is not None:
+                    self.queue_group.remove(item.row)
+            else:
+                remaining.append(item)
+        self.queue_items = remaining
+        if not self.queue_items:
+            self.queue_hint.set_visible(True)
+            self.queue_group.set_visible(False)
 
     def _set_progress_state(self, state: str) -> None:
         """state: hidden | active | done | error | cancelled"""
@@ -1354,6 +1445,8 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._on_open_download_folder()
 
     def _notify_done(self, title: str) -> None:
+        if not self.cfg.get("notify_done", True):
+            return
         try:
             subprocess.Popen(
                 ["notify-send", "-a", APP_NAME, "-i", APP_ID, "Descarga completada", title],
