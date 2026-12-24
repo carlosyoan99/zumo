@@ -560,6 +560,7 @@ class DownloadJob:
         self._thread: threading.Thread | None = None
         self._last_progress_emit = 0.0
         self._started_at = 0.0
+        self._last_playlist_index: int | None = None
 
     # -- ciclo de vida ------------------------------------------------------
     def start(self) -> None:
@@ -713,6 +714,14 @@ class DownloadJob:
         status = d.get("status")
         info = d.get("info_dict") or {}
         key = str(info.get("format_id") or d.get("filename") or "archivo")
+        # Si cambia el item de playlist, reiniciar contadores para el nuevo archivo.
+        playlist_index = info.get("playlist_index")
+        if playlist_index is not None:
+            with self._lock:
+                prev = getattr(self, "_last_playlist_index", None)
+                if prev != playlist_index:
+                    self._streams.clear()
+                    self._last_playlist_index = playlist_index
         if status == "downloading":
             downloaded = int(d.get("downloaded_bytes") or 0)
             total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
@@ -733,9 +742,6 @@ class DownloadJob:
                 total = max(total, downloaded)
                 self._streams[key] = {"downloaded": total, "total": total}
                 payload = self._progress_payload(info, 0, None)
-            # reset per-file stream counters so next playlist item starts fresh
-            with self._lock:
-                self._streams.clear()
             self._emit("progress", **payload)
 
     def _pp_hook(self, d: dict[str, Any]) -> None:
