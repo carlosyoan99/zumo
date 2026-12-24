@@ -255,23 +255,16 @@ class ZumoWindow(Adw.ApplicationWindow):
 
     def _build_ui(self) -> None:
         header = Adw.HeaderBar()
-        title = Adw.WindowTitle(title=APP_NAME, subtitle="Descargador de vídeo y audio")
+        title = Adw.WindowTitle(title=APP_NAME, subtitle=f"Descargador de vídeo y audio · yt-dlp {current_ytdlp_version()}")
         header.set_title_widget(title)
 
         menu = Gio.Menu()
         section1 = Gio.Menu()
         section1.append("Configuración", "win.preferences")
         section1.append("Agregar varias URLs…", "win.quick-add")
-        section2b = Gio.Menu()
-        section2b.append("Buscar actualización de yt-dlp", "win.check-updates")
-        section2b.append("Limpiar historial de URLs descargadas", "win.clear-downloaded")
-        section2b.append("Exportar configuración…", "win.export-config")
-        section2b.append("Importar configuración…", "win.import-config")
-        menu.append_section(None, section2b)
+        section1.append("Buscar actualización de yt-dlp", "win.check-updates")
+        section1.append("Acerca de Zumo", "win.about")
         menu.append_section(None, section1)
-        section2 = Gio.Menu()
-        section2.append("Acerca de Zumo", "win.about")
-        menu.append_section(None, section2)
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True)
         menu_btn.set_tooltip_text("Menú principal")
         header.pack_end(menu_btn)
@@ -1366,6 +1359,34 @@ class ZumoWindow(Adw.ApplicationWindow):
         g_content.add(subs_row)
         self.subs_row = subs_row
 
+        # Herramientas
+        g_tools = Adw.PreferencesGroup(title="Herramientas")
+        page.add(g_tools)
+        ytdlp_row = Adw.ActionRow(title="yt-dlp", subtitle=f"Versión instalada: {current_ytdlp_version()}")
+        upd_btn = Gtk.Button(label="Buscar actualización", valign=Gtk.Align.CENTER)
+        upd_btn.add_css_class("flat")
+        upd_btn.connect("clicked", lambda *_: self._check_updates_async(announce=True))
+        ytdlp_row.add_suffix(upd_btn)
+        g_tools.add(ytdlp_row)
+
+        clear_urls_row = Adw.ActionRow(title="Historial de URLs descargadas", subtitle="Quita el aviso de “ya descargado”")
+        clear_urls_btn = Gtk.Button(label="Limpiar", valign=Gtk.Align.CENTER)
+        clear_urls_btn.add_css_class("flat")
+        clear_urls_btn.connect("clicked", lambda *_: self._clear_downloaded_urls())
+        clear_urls_row.add_suffix(clear_urls_btn)
+        g_tools.add(clear_urls_row)
+
+        export_row = Adw.ActionRow(title="Configuración", subtitle="Exportar o importar ajustes")
+        export_btn = Gtk.Button(label="Exportar", valign=Gtk.Align.CENTER)
+        export_btn.add_css_class("flat")
+        export_btn.connect("clicked", lambda *_: self._on_export_config())
+        import_btn = Gtk.Button(label="Importar", valign=Gtk.Align.CENTER)
+        import_btn.add_css_class("flat")
+        import_btn.connect("clicked", lambda *_: self._on_import_config())
+        export_row.add_suffix(import_btn)
+        export_row.add_suffix(export_btn)
+        g_tools.add(export_row)
+
         # Autenticación / cookies
         g_auth = Adw.PreferencesGroup(title="Autenticación (YouTube y otros)")
         page.add(g_auth)
@@ -1647,13 +1668,18 @@ class ZumoWindow(Adw.ApplicationWindow):
         if len(paths) > 2:
             name += f" y {len(paths) - 2} más"
         sub = f"{summary} · {human_size(size)}" if size else summary
-        self._update_queue_row(item, "done", f"Completada · {sub}" if sub else "Completada")
+        warnings = payload.get("warnings") or []
+        done_label = "Completada con avisos" if warnings else "Completada"
+        self._update_queue_row(item, "done", f"{done_label} · {sub}" if sub else done_label)
 
         if self.active_item is item:
             self._stop_pulse()
             self._set_progress_state("done")
-            self.prog_title.set_label("¡Descarga completada!")
-            self.prog_phase.set_label(f"{name}\n{sub}" if sub else name)
+            self.prog_title.set_label("¡Descarga completada!" if not warnings else "Descarga completada con avisos")
+            phase_text = f"{name}\n{sub}" if sub else name
+            if warnings:
+                phase_text += "\n\nAlgunos elementos fallaron y se omitieron:\n" + "\n".join(warnings[:3])
+            self.prog_phase.set_label(phase_text)
             self.stats_left.set_label("")
             self.stats_right.set_label("")
             self._last_paths = paths
@@ -1724,7 +1750,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         item.job = None
         item.paths = []
         self._update_queue_row(item, "pending", "Reintentando…")
-        self._toast("Descarga reencolada")
+        self._toast("Reintentando la misma descarga…")
         self._drain_queue()
 
     def _clear_finished_queue(self) -> None:

@@ -7,9 +7,10 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ID="com.carlosyoan.Zumo"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 BIN_DIR="$HOME/.local/bin"
-DOWNLOADS_DIR="${ZUMO_DOWNLOAD_DIR:-$HOME/Videos/Descargas}"
+DOWNLOADS_DIR="${ZUMO_DOWNLOAD_DIR:-$HOME/Downloads/Video}"
+AUDIO_DIR="$HOME/Downloads/Audio"
 
-mkdir -p "$DATA_HOME/icons/hicolor/scalable/apps" "$DATA_HOME/applications" "$DATA_HOME/zumo" "$BIN_DIR" "$DOWNLOADS_DIR"
+mkdir -p "$DATA_HOME/icons/hicolor/scalable/apps" "$DATA_HOME/applications" "$DATA_HOME/zumo" "$BIN_DIR" "$DOWNLOADS_DIR" "$AUDIO_DIR"
 
 # Icono
 install -Dm644 "$PROJECT_DIR/assets/$APP_ID.svg" "$DATA_HOME/icons/hicolor/scalable/apps/$APP_ID.svg"
@@ -67,4 +68,5 @@ gtk-update-icon-cache -q -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
 echo "Zumo instalado."
 echo "  Lánzalo con: zumo   (o desde el menú de aplicaciones: Zumo)"
 echo "  Proyecto:    $PROJECT_DIR"
-echo "  Descargas:   $DOWNLOADS_DIR"
+echo "  Vídeos:      $DOWNLOADS_DIR"
+echo "  Audio:       $AUDIO_DIR"

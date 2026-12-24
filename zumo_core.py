@@ -24,14 +24,15 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.7.0"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "zumo"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 PYLIBS_DIR = DATA_DIR / "pylibs"
-DEFAULT_DOWNLOAD_DIR = Path.home() / "Videos" / "Descargas"
+DEFAULT_DOWNLOAD_DIR = Path.home() / "Downloads" / "Video"
+DEFAULT_DOWNLOAD_AUDIO_DIR = Path.home() / "Downloads" / "Audio"
 
 OUTTMPL_SINGLE = "%(title).120B [%(id)s].%(ext)s"
 OUTTMPL_PLAYLIST = "%(playlist_title).80B/%(playlist_index)02d - %(title).90B [%(id)s].%(ext)s"
@@ -180,7 +181,7 @@ def human_eta(eta: float | None) -> str:
 DEFAULT_CONFIG: dict[str, Any] = {
     "download_dir": str(DEFAULT_DOWNLOAD_DIR),
     "download_dir_video": str(DEFAULT_DOWNLOAD_DIR),
-    "download_dir_audio": str(DEFAULT_DOWNLOAD_DIR / "Audio"),
+    "download_dir_audio": str(DEFAULT_DOWNLOAD_AUDIO_DIR),
     "embed_metadata": True,
     "subtitles": False,
     "mode": "video",
@@ -234,7 +235,7 @@ def load_config() -> dict[str, Any]:
     if not cfg.get("download_dir_video"):
         cfg["download_dir_video"] = cfg.get("download_dir", str(DEFAULT_DOWNLOAD_DIR))
     if not cfg.get("download_dir_audio"):
-        cfg["download_dir_audio"] = str(Path(cfg.get("download_dir", str(DEFAULT_DOWNLOAD_DIR))) / "Audio")
+        cfg["download_dir_audio"] = str(DEFAULT_DOWNLOAD_AUDIO_DIR)
     for k in ("window_width","window_height"):
         try: cfg[k] = int(cfg.get(k, DEFAULT_CONFIG[k]))
         except Exception: cfg[k] = DEFAULT_CONFIG[k]
@@ -633,10 +634,13 @@ class DownloadJob:
             "retries": 5,
             "fragment_retries": 5,
             "socket_timeout": 30,
-            "ignoreerrors": False,
+            "ignoreerrors": "only_download" if playlist else False,
             "progress_hooks": [self._progress_hook],
             "postprocessor_hooks": [self._pp_hook],
         }
+        if playlist:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            opts["download_archive"] = str(DATA_DIR / "download-archive.txt")
         speed = str(getattr(req, "speed_limit", "") or "").strip()
         if speed:
             opts["ratelimit"] = _parse_rate_limit(speed)
@@ -791,6 +795,7 @@ class DownloadJob:
                 except OSError:
                     pass
             title = self._result_title(info) or req.media.title
+            warnings = [l for l in self._log if "ERROR" in l.upper() or "error" in l.lower()]
             self._emit(
                 "done",
                 paths=paths,
@@ -798,6 +803,7 @@ class DownloadJob:
                 size=size,
                 summary=req.summary,
                 elapsed=time.monotonic() - self._started_at,
+                warnings=warnings[:5],
             )
         except DownloadCancelled:
             self._emit("cancelled")
