@@ -157,13 +157,12 @@ def _open_uri(uri: str) -> None:
 class ZumoWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=APP_NAME)
+        self.cfg: dict[str, Any] = load_config()
         w = int(self.cfg.get("window_width", 760) or 760)
         h = int(self.cfg.get("window_height", 720) or 720)
         self.set_default_size(w, h)
         self.set_size_request(400, 460)
         self.connect("close-request", self._on_close_request)
-
-        self.cfg: dict[str, Any] = load_config()
         self.media: MediaInfo | None = None
         self.job: DownloadJob | None = None
         self.active_item: QueueItem | None = None
@@ -1364,6 +1363,12 @@ class ZumoWindow(Adw.ApplicationWindow):
         row.add_suffix(cancel_btn)
         item._cancel_btn = cancel_btn  # type: ignore[attr-defined]
 
+        retry_btn = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Reintentar", visible=False)
+        retry_btn.add_css_class("flat")
+        retry_btn.connect("clicked", lambda *_: self._retry_item(item))
+        row.add_suffix(retry_btn)
+        item._retry_btn = retry_btn  # type: ignore[attr-defined]
+
         open_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir carpeta", visible=False)
         open_btn.add_css_class("flat")
         open_btn.connect("clicked", lambda *_: self._open_item_folder(item))
@@ -1390,6 +1395,8 @@ class ZumoWindow(Adw.ApplicationWindow):
                 item.row.set_subtitle(subtitle)
         if hasattr(item, "_cancel_btn"):
             item._cancel_btn.set_visible(status in ("pending", "running"))
+        if hasattr(item, "_retry_btn"):
+            item._retry_btn.set_visible(status in ("error", "cancelled"))
         if hasattr(item, "_open_btn"):
             item._open_btn.set_visible(status == "done")
 
@@ -1568,6 +1575,15 @@ class ZumoWindow(Adw.ApplicationWindow):
                 self._open_file(str(target))
                 return
         self._on_open_download_folder()
+
+    def _retry_item(self, item: QueueItem) -> None:
+        if item.status not in ("error", "cancelled"):
+            return
+        item.job = None
+        item.paths = []
+        self._update_queue_row(item, "pending", "Reintentando…")
+        self._toast("Descarga reencolada")
+        self._drain_queue()
 
     def _clear_finished_queue(self) -> None:
         remaining = []
