@@ -860,6 +860,8 @@ _ERROR_HINTS: list[tuple[str, str]] = [
      "El vídeo no está disponible (puede haber sido eliminado o restringido)."),
     (r"Requested format is not available|No video formats found|There is no video",
      "No hay ningún formato disponible con las opciones elegidas."),
+    (r"Postprocessing: Conversion failed!|Postprocessing.*Conversion failed|ERROR: Postprocessing",
+     "Falló el postprocesado (conversión/mezcla con ffmpeg). Prueba otro formato (ej. MKV), desactiva metadatos/miniatura o actualiza yt-dlp."),
     (r"ffmpeg.*(not found|not installed|not available)|ffprobe.*not found|"
      r"Postprocessing: ffmpeg|You have requested merging",
      "Falta ffmpeg o no se pudo ejecutar (es necesario para unir o convertir)."),
@@ -870,6 +872,8 @@ _ERROR_HINTS: list[tuple[str, str]] = [
     (r"Unable to download webpage|Failed to resolve|getaddrinfo|Connection (refused|reset|aborted)|"
      r"timed out|Network is unreachable|Temporary failure|Name or service not known|SSL|EOF occurred",
      "No se pudo conectar con el servidor. Revisa tu conexión a internet e inténtalo de nuevo."),
+    (r"Cannot parse localized time text|unavailable videos are hidden",
+     "yt-dlp no pudo interpretar una respuesta de la plataforma (puede ser por idioma/región o por un cambio en YouTube). Actualiza yt-dlp e inténtalo de nuevo."),
     (r"HTTP Error 4\d\d|HTTP Error 5\d\d",
      "El servidor rechazó la petición (puede requerir iniciar sesión o haber cambiado)."),
 ]
