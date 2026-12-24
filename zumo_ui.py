@@ -233,6 +233,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         add("check-updates", lambda: self._check_updates_async(announce=True))
         add("open-folder", self._on_open_download_folder)
         add("quick-add", self._on_quick_add)
+        add("clear-downloaded", self._clear_downloaded_urls)
         add("export-config", self._on_export_config)
         add("import-config", self._on_import_config)
         add("about", self._on_about)
@@ -248,6 +249,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         section1.append("Agregar varias URLs…", "win.quick-add")
         section2b = Gio.Menu()
         section2b.append("Buscar actualización de yt-dlp", "win.check-updates")
+        section2b.append("Limpiar historial de URLs descargadas", "win.clear-downloaded")
         section2b.append("Exportar configuración…", "win.export-config")
         section2b.append("Importar configuración…", "win.import-config")
         menu.append_section(None, section2b)
@@ -631,6 +633,10 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.history_group = Adw.PreferencesGroup(
             title="Descargas recientes", visible=False, margin_top=2
         )
+        clear_hist = Gtk.Button(label="Limpiar", valign=Gtk.Align.CENTER)
+        clear_hist.add_css_class("flat")
+        clear_hist.connect("clicked", lambda *_: self._clear_recent_history())
+        self.history_group.set_header_suffix(clear_hist)
         page.append(self.history_group)
 
         return page
@@ -1719,6 +1725,11 @@ class ZumoWindow(Adw.ApplicationWindow):
             self.queue_hint.set_visible(True)
             self.queue_group.set_visible(False)
 
+    def _clear_downloaded_urls(self) -> None:
+        self.cfg["downloaded_urls"] = []
+        save_config(self.cfg)
+        self._toast("Historial de URLs descargadas limpiado")
+
     def _set_progress_state(self, state: str) -> None:
         """state: hidden | active | done | error | cancelled"""
         self._progress_state = state
@@ -1800,6 +1811,19 @@ class ZumoWindow(Adw.ApplicationWindow):
             for e in self._history[:30]
         ]
         save_config(self.cfg)
+
+    def _clear_recent_history(self) -> None:
+        for row in list(self._history_rows):
+            try:
+                self.history_group.remove(row)
+            except Exception:
+                pass
+        self._history_rows.clear()
+        self._history.clear()
+        self.cfg["history"] = []
+        save_config(self.cfg)
+        self.history_group.set_visible(False)
+        self._toast("Historial reciente limpiado")
 
     def _add_history(self, title: str, paths: list[str], summary: str, size: int) -> None:
         if not paths:
