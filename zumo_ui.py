@@ -720,6 +720,21 @@ class ZumoWindow(Adw.ApplicationWindow):
                 save_config(self.cfg)
         except Exception:
             pass
+        # Cancelar trabajos activos para que no queden hilos bloqueando el cierre.
+        try:
+            self._stop_pulse()
+        except Exception:
+            pass
+        for item in list(self.queue_items):
+            if item.status == "running" and item.job is not None:
+                try:
+                    item.job.cancel()
+                except Exception:
+                    pass
+        app = self.get_application()
+        if app is not None:
+            # Cerrar explícitamente la app (instancia única).
+            GLib.idle_add(app.quit)
         return False
 
     def _setup_shortcuts(self) -> None:
@@ -1865,11 +1880,17 @@ class ZumoApplication(Adw.Application):
     def __init__(self) -> None:
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.window: ZumoWindow | None = None
+        self.connect("window-removed", self._on_window_removed)
 
     def do_activate(self) -> None:
         if self.window is None:
             self.window = ZumoWindow(self)
         self.window.present()
+
+    def _on_window_removed(self, _app: Adw.Application, _win: Gtk.Window) -> None:
+        # Si no quedan ventanas, salir de verdad.
+        if not self.get_windows():
+            self.quit()
 
 
 def main(argv: list[str] | None = None) -> int:
