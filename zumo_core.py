@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.6.2"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -144,6 +144,24 @@ def _parse_rate_limit(value: str) -> float | None:
     unit = m.group(2)
     mult = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}[unit]
     return n * mult
+
+
+def sanitize_filename_template(value: str) -> str:
+    """Permite plantillas yt-dlp seguras (sin rutas absolutas ni traversal)."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    # Normalizar separadores y bloquear rutas.
+    if raw.startswith(("/", "~")):
+        raise UserFacingError("La plantilla de nombre no debe ser una ruta absoluta.")
+    parts = [p for p in re.split(r"[\\/]+", raw) if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise UserFacingError("La plantilla de nombre no puede contener '..'.")
+    safe = "/".join(parts)
+    # evitar caracteres nulos u otros raros
+    if "\x00" in safe:
+        raise UserFacingError("La plantilla de nombre no es válida.")
+    return safe
 
 
 def human_eta(eta: float | None) -> str:
@@ -599,7 +617,7 @@ class DownloadJob:
         req = self.request
         playlist = bool(req.playlist and req.media.is_playlist)
         tmpl = OUTTMPL_PLAYLIST if playlist else OUTTMPL_SINGLE
-        custom = str(getattr(req, "filename_template", "") or "").strip()
+        custom = sanitize_filename_template(str(getattr(req, "filename_template", "") or ""))
         if custom:
             # si no incluye extensión, la añadimos
             tmpl = custom if ".%(ext)s" in custom else (custom + ".%(ext)s")

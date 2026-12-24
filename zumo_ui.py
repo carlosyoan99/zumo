@@ -147,11 +147,26 @@ def _pretty_path(path: str | Path) -> str:
         return str(path)
 
 
+def _spawn_quiet(argv: list[str]) -> None:
+    """Lanza un proceso sin bloquear y sin dejar zombies."""
+    try:
+        Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+        return
+    except Exception:
+        pass
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # evitar zombie: recoger estado cuando termine
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, proc.pid, lambda _pid, _status: None)
+    except Exception:
+        pass
+
+
 def _open_uri(uri: str) -> None:
     try:
         Gio.AppInfo.launch_default_for_uri(uri, None)
     except Exception:
-        subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _spawn_quiet(["xdg-open", uri])
 
 
 class ZumoWindow(Adw.ApplicationWindow):
@@ -1872,13 +1887,7 @@ class ZumoWindow(Adw.ApplicationWindow):
     def _notify_done(self, title: str) -> None:
         if not self.cfg.get("notify_done", True):
             return
-        try:
-            subprocess.Popen(
-                ["notify-send", "-a", APP_NAME, "-i", APP_ID, "Descarga completada", title],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
+        _spawn_quiet(["notify-send", "-a", APP_NAME, "-i", APP_ID, "Descarga completada", title])
 
     # ------------------------------------------------------------------ #
     # Actualizaciones de yt-dlp

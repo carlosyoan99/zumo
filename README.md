@@ -72,6 +72,13 @@ No hay soporte nativo para Windows/macOS tal cual (depende de GTK4/libadwaita). 
 - `zumo_ui.py` — interfaz GTK4/libadwaita.
 - `install.sh` — instalación por usuario.
 
+## Seguridad y dependencias
+
+- Zumo no usa `shell=True` ni ejecuta comandos construidos desde la URL; las llamadas externas se hacen con argumentos separados (`yt-dlp`, `ffmpeg`, `ffprobe`, `notify-send`, `xdg-open`).
+- La plantilla de nombre es avanzada: se valida para evitar rutas absolutas y `..`.
+- La actualización de yt-dlp desde la app se instala en el perfil del usuario (`~/.local/share/zumo/pylibs`), sin `sudo`.
+- Dependencias del sistema: Python 3 + PyGObject/GTK4/libadwaita, `yt-dlp`, `ffmpeg` (y `deno` recomendado para YouTube). Mantén `yt-dlp` actualizado.
+
 ## Nota legal
 
 Usa esta herramienta solo para contenido que tengas derecho a descargar y respetando los términos de cada plataforma.
