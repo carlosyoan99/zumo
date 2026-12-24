@@ -947,7 +947,8 @@ class ZumoWindow(Adw.ApplicationWindow):
     def _apply_mode_visibility(self) -> None:
         mode = self._mode
         self.quality_row.set_visible(mode != "audio")
-        self.subs_row.set_visible(mode != "audio")
+        if hasattr(self, "subs_row") and self.subs_row is not None:
+            self.subs_row.set_visible(mode != "audio")
 
     def _refresh_format_options(self, reset: bool = False) -> None:
         self._format_opts = container_choices(self._mode)
@@ -992,9 +993,9 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._update_download_label()
 
     def _on_option_changed(self, row: Adw.SwitchRow, _pspec: Any) -> None:
-        if row is self.embed_row:
+        if hasattr(self, 'embed_row') and row is self.embed_row:
             self.cfg["embed_metadata"] = bool(row.get_active())
-        elif row is self.subs_row:
+        elif hasattr(self, 'subs_row') and row is self.subs_row:
             self.cfg["subtitles"] = bool(row.get_active())
         elif hasattr(self, 'notify_row') and row is self.notify_row:
             self.cfg["notify_done"] = bool(row.get_active())
@@ -1956,8 +1957,10 @@ class ZumoApplication(Adw.Application):
             try:
                 self.window = ZumoWindow(self)
                 self.window.present()
-            except Exception:
-                pass
+            except Exception as e:
+                # No dejar proceso zombie sin ventana.
+                print(f"Zumo: no se pudo crear la ventana: {e}", flush=True)
+                self.quit()
 
     def _on_window_removed(self, _app: Adw.Application, _win: Gtk.Window) -> None:
         # Si no quedan ventanas, salir de verdad.
