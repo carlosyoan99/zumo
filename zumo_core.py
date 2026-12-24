@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.5.0"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -161,6 +161,8 @@ def human_eta(eta: float | None) -> str:
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "download_dir": str(DEFAULT_DOWNLOAD_DIR),
+    "download_dir_video": str(DEFAULT_DOWNLOAD_DIR),
+    "download_dir_audio": str(DEFAULT_DOWNLOAD_DIR / "Audio"),
     "embed_metadata": True,
     "subtitles": False,
     "mode": "video",
@@ -209,6 +211,11 @@ def load_config() -> dict[str, Any]:
     if not isinstance(cfg.get("cookies_file"), str):
         cfg["cookies_file"] = ""
     cfg["max_parallel"] = max(1, min(6, int(cfg.get("max_parallel", 2) or 2)))
+    # compat: si no hay carpetas separadas, usar la general
+    if not cfg.get("download_dir_video"):
+        cfg["download_dir_video"] = cfg.get("download_dir", str(DEFAULT_DOWNLOAD_DIR))
+    if not cfg.get("download_dir_audio"):
+        cfg["download_dir_audio"] = str(Path(cfg.get("download_dir", str(DEFAULT_DOWNLOAD_DIR))) / "Audio")
     for k in ("window_width","window_height"):
         try: cfg[k] = int(cfg.get(k, DEFAULT_CONFIG[k]))
         except Exception: cfg[k] = DEFAULT_CONFIG[k]

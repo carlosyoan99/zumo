@@ -753,12 +753,35 @@ class ZumoWindow(Adw.ApplicationWindow):
         dialog.set_close_response("close")
         dialog.present(self)
 
+    def _download_dir_for_mode(self, mode: str | None = None) -> str:
+        mode = mode or self._mode
+        if mode == "audio":
+            return str(self.cfg.get("download_dir_audio") or self.cfg.get("download_dir") or str(DEFAULT_DOWNLOAD_DIR))
+        return str(self.cfg.get("download_dir_video") or self.cfg.get("download_dir") or str(DEFAULT_DOWNLOAD_DIR))
+
+    def _set_download_dir_for_mode(self, path: str, mode: str | None = None) -> None:
+        mode = mode or self._mode
+        if mode == "audio":
+            self.cfg["download_dir_audio"] = path
+        else:
+            self.cfg["download_dir_video"] = path
+        self.cfg["download_dir"] = path
+        save_config(self.cfg)
+        self._update_folder_row()
+
     def _update_folder_row(self) -> None:
-        pretty = _pretty_path(self.cfg["download_dir"])
+        pretty = _pretty_path(self._download_dir_for_mode())
         self.dir_row.set_subtitle(pretty)
-        if getattr(self, "_pref_folder_row", None) is not None:
+        title = "Carpeta de destino (audio)" if self._mode == "audio" else "Carpeta de destino (vídeo)"
+        self.dir_row.set_title(title)
+        if getattr(self, "_pref_folder_row_video", None) is not None:
             try:
-                self._pref_folder_row.set_subtitle(pretty)
+                self._pref_folder_row_video.set_subtitle(_pretty_path(self.cfg.get("download_dir_video","")))
+            except Exception:
+                pass
+        if getattr(self, "_pref_folder_row_audio", None) is not None:
+            try:
+                self._pref_folder_row_audio.set_subtitle(_pretty_path(self.cfg.get("download_dir_audio","")))
             except Exception:
                 pass
 
@@ -973,6 +996,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         save_config(self.cfg)
         self._refresh_format_options(reset=True)
         self._apply_mode_visibility()
+        self._update_folder_row()
 
     def _on_quality_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         if self._setting_widgets:
@@ -1077,7 +1101,7 @@ class ZumoWindow(Adw.ApplicationWindow):
                     mode=self._mode,
                     quality=self._selected_quality() if self._mode != "audio" else "best",
                     container=self._selected_container(),
-                    download_dir=self.cfg["download_dir"],
+                    download_dir=self._download_dir_for_mode(mode),
                     playlist=False,
                     embed_metadata=bool(self.cfg.get("embed_metadata", True)),
                     subtitles=bool(self.cfg.get("subtitles", False) and self._mode != "audio"),
@@ -1195,10 +1219,12 @@ class ZumoWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------ #
     # Carpeta de destino
     # ------------------------------------------------------------------ #
-    def _on_choose_folder(self) -> None:
-        current = Path(self.cfg["download_dir"]).expanduser()
+    def _on_choose_folder(self, mode: str | None = None) -> None:
+        mode = mode or self._mode
+        current = Path(self._download_dir_for_mode(mode)).expanduser()
         start = current if current.is_dir() else Path.home()
-        dialog = Gtk.FileDialog(title="Elegir carpeta de descargas", modal=True)
+        title = "Elegir carpeta para audio" if mode == "audio" else "Elegir carpeta para vídeos"
+        dialog = Gtk.FileDialog(title=title, modal=True)
         dialog.set_initial_folder(Gio.File.new_for_path(str(start)))
 
         def done(dlg: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
@@ -1211,14 +1237,12 @@ class ZumoWindow(Adw.ApplicationWindow):
             path = folder.get_path()
             if not path:
                 return
-            self.cfg["download_dir"] = path
-            save_config(self.cfg)
-            self._update_folder_row()
+            self._set_download_dir_for_mode(path, mode)
 
         dialog.select_folder(self, None, done)
 
     def _on_open_download_folder(self) -> None:
-        folder = Path(self.cfg["download_dir"]).expanduser()
+        folder = Path(self._download_dir_for_mode()).expanduser()
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -1241,15 +1265,23 @@ class ZumoWindow(Adw.ApplicationWindow):
         g_dl = Adw.PreferencesGroup(title="Descargas")
         page.add(g_dl)
 
-        folder_row = Adw.ActionRow(title="Carpeta de descargas", subtitle=_pretty_path(self.cfg["download_dir"]))
-        folder_btn = Gtk.Button(label="Cambiar…", valign=Gtk.Align.CENTER)
-        folder_btn.add_css_class("flat")
-        folder_btn.connect("clicked", lambda *_: self._on_choose_folder())
-        folder_row.add_suffix(folder_btn)
-        folder_row.set_activatable_widget(folder_btn)
-        g_dl.add(folder_row)
-        # keep reference so _on_choose_folder updates both
-        self._pref_folder_row = folder_row
+        folder_video = Adw.ActionRow(title="Carpeta para vídeos", subtitle=_pretty_path(self.cfg.get("download_dir_video", self.cfg["download_dir"])))
+        btn_v = Gtk.Button(label="Cambiar…", valign=Gtk.Align.CENTER)
+        btn_v.add_css_class("flat")
+        btn_v.connect("clicked", lambda *_: self._on_choose_folder("video"))
+        folder_video.add_suffix(btn_v)
+        folder_video.set_activatable_widget(btn_v)
+        g_dl.add(folder_video)
+        self._pref_folder_row_video = folder_video
+
+        folder_audio = Adw.ActionRow(title="Carpeta para audio", subtitle=_pretty_path(self.cfg.get("download_dir_audio", self.cfg["download_dir"])))
+        btn_a = Gtk.Button(label="Cambiar…", valign=Gtk.Align.CENTER)
+        btn_a.add_css_class("flat")
+        btn_a.connect("clicked", lambda *_: self._on_choose_folder("audio"))
+        folder_audio.add_suffix(btn_a)
+        folder_audio.set_activatable_widget(btn_a)
+        g_dl.add(folder_audio)
+        self._pref_folder_row_audio = folder_audio
 
         self._parallel_opts = [("1","1 (una a la vez)"),("2","2"),("3","3"),("4","4")]
         parallel_row = Adw.ComboRow(title="Descargas simultáneas", subtitle="Límite para la cola de descargas")
@@ -1370,7 +1402,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             mode=mode,
             quality=quality,
             container=container,
-            download_dir=self.cfg["download_dir"],
+            download_dir=self._download_dir_for_mode(mode),
             playlist=bool(self.media.is_playlist and self.playlist_row.get_active()),
             embed_metadata=bool(self.cfg.get("embed_metadata", True)),
             subtitles=bool(self.cfg.get("subtitles", False) and mode != "audio"),
@@ -1661,10 +1693,10 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.progress_bar.set_visible(active)
         self.stats_row.set_visible(active)
         self.prog_detail.set_visible(False)
-        self.retry_btn.set_visible(False)
+        self.retry_btn.set_visible(state in ("error", "cancelled"))
         self.open_file_btn.set_visible(state == "done" and len(self._last_paths) == 1)
         self.open_folder_btn.set_visible(state == "done")
-        self.result_actions.set_visible(state == "done")
+        self.result_actions.set_visible(state in ("done", "error", "cancelled"))
         icon = {"active": "spinner", "done": "ok", "error": "error", "cancelled": "stop"}.get(state, "spinner")
         self.prog_state_stack.set_visible_child_name(icon)
         if active:
@@ -1708,7 +1740,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             row = Adw.ActionRow(title=Path(entry.path).name or entry.title, subtitle=f"{entry.summary}  ·  {human_size(entry.size)}" if entry.size else entry.summary)
             row.set_title_lines(1)
             row.set_subtitle_lines(1)
-            open_btn = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir archivo")
+            open_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Reproducir / abrir archivo")
             open_btn.add_css_class("flat")
             open_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(p))
             folder_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir carpeta")
