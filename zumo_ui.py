@@ -123,6 +123,9 @@ class HistoryEntry:
     path: str
     summary: str
     size: int
+    url: str = ""
+    status: str = "done"  # done/error
+    error: str = "" 
 
 
 @dataclass
@@ -255,7 +258,7 @@ class ZumoWindow(Adw.ApplicationWindow):
 
     def _build_ui(self) -> None:
         header = Adw.HeaderBar()
-        title = Adw.WindowTitle(title=APP_NAME, subtitle=f"Descargador de vídeo y audio · yt-dlp {current_ytdlp_version()}")
+        title = Adw.WindowTitle(title=APP_NAME, subtitle="Descargador de vídeo y audio")
         header.set_title_widget(title)
 
         menu = Gio.Menu()
@@ -314,6 +317,15 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.stack.add_named(self._build_result_page(), "result")
         self.stack.set_visible_child_name("empty")
         self.main_box.append(self.stack)
+
+        self.history_group = Adw.PreferencesGroup(
+            title="Historial de descargas", visible=False, margin_top=2
+        )
+        clear_hist = Gtk.Button(label="Limpiar", valign=Gtk.Align.CENTER)
+        clear_hist.add_css_class("flat")
+        clear_hist.connect("clicked", lambda *_: self._clear_recent_history())
+        self.history_group.set_header_suffix(clear_hist)
+        self.main_box.append(self.history_group)
 
     def _build_url_card(self) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -636,16 +648,6 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.queue_hint.add_css_class("dim-label")
         self.queue_group.add(self.queue_hint)
         page.append(self.queue_group)
-
-        # --- Historial ---------------------------------------------------- #
-        self.history_group = Adw.PreferencesGroup(
-            title="Descargas recientes", visible=False, margin_top=2
-        )
-        clear_hist = Gtk.Button(label="Limpiar", valign=Gtk.Align.CENTER)
-        clear_hist.add_css_class("flat")
-        clear_hist.connect("clicked", lambda *_: self._clear_recent_history())
-        self.history_group.set_header_suffix(clear_hist)
-        page.append(self.history_group)
 
         return page
 
@@ -1683,7 +1685,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             self.stats_left.set_label("")
             self.stats_right.set_label("")
             self._last_paths = paths
-        self._add_history(title, paths, summary, size)
+        self._add_history(title, paths, summary, size, url=item.request.media.url, status="done")
         self._mark_downloaded(item.request.media.url)
         self._notify_done(title)
         if self.cfg.get("open_folder_done") and paths:
@@ -1706,6 +1708,10 @@ class ZumoWindow(Adw.ApplicationWindow):
                 self.prog_detail.set_tooltip_text(detail)
             else:
                 self.prog_detail.set_visible(False)
+        # guardar en historial (fallo/cancelado) para poder reintentar luego
+        err = message if not detail else f"{message} — {detail[:180]}"
+        self._add_history(item.title, [], item.request.summary, 0,
+                          url=item.request.media.url, status="error", error=err)
         self._item_finished(item)
 
     def _item_finished(self, item: QueueItem) -> None:
@@ -1821,35 +1827,73 @@ class ZumoWindow(Adw.ApplicationWindow):
     # Historial y apertura de archivos
     # ------------------------------------------------------------------ #
     def _load_history(self) -> None:
-        for h in reversed(self.cfg.get("history", [])[-20:]):
+        for h in reversed(self.cfg.get("history", [])[-40:]):
             if not isinstance(h, dict):
                 continue
-            path = str(h.get("path", ""))
-            if not path:
-                continue
-            entry = HistoryEntry(title=str(h.get("title","")), path=path, summary=str(h.get("summary","")), size=int(h.get("size",0) or 0))
+            entry = HistoryEntry(
+                title=str(h.get("title", "")),
+                path=str(h.get("path", "")),
+                summary=str(h.get("summary", "")),
+                size=int(h.get("size", 0) or 0),
+                url=str(h.get("url", "")),
+                status=str(h.get("status", "done") or "done"),
+                error=str(h.get("error", "")),
+            )
             self._history.insert(0, entry)
-            row = Adw.ActionRow(title=Path(entry.path).name or entry.title, subtitle=f"{entry.summary}  ·  {human_size(entry.size)}" if entry.size else entry.summary)
-            row.set_title_lines(1)
-            row.set_subtitle_lines(1)
-            open_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Reproducir / abrir archivo")
-            open_btn.add_css_class("flat")
-            open_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(p))
-            folder_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir carpeta")
-            folder_btn.add_css_class("flat")
-            folder_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(str(Path(p).parent)))
-            row.add_suffix(open_btn)
-            row.add_suffix(folder_btn)
-            row.set_activatable_widget(open_btn)
-            self.history_group.add(row)
-            self._history_rows.insert(0, row)
+            self._append_history_row(entry)
         if self._history_rows:
             self.history_group.set_visible(True)
 
+    def _append_history_row(self, entry: HistoryEntry) -> None:
+        if entry.status == "error":
+            title = entry.title or entry.url or "Descarga fallida"
+            subtitle = entry.error or "Falló"
+        else:
+            title = Path(entry.path).name or entry.title or "Descarga"
+            subtitle = f"{entry.summary}  ·  {human_size(entry.size)}" if entry.size else (entry.summary or "Completada")
+        row = Adw.ActionRow(title=title, subtitle=subtitle)
+        row.set_title_lines(1)
+        row.set_subtitle_lines(2)
+
+        if entry.status == "error":
+            retry_btn = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Reintentar / cambiar configuración")
+            retry_btn.add_css_class("flat")
+            retry_btn.connect("clicked", lambda *_, e=entry: self._retry_from_history(e))
+            row.add_suffix(retry_btn)
+        else:
+            if entry.path:
+                open_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir archivo")
+                open_btn.add_css_class("flat")
+                open_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(p))
+                folder_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir carpeta")
+                folder_btn.add_css_class("flat")
+                folder_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(str(Path(p).parent)))
+                row.add_suffix(open_btn)
+                row.add_suffix(folder_btn)
+                row.set_activatable_widget(open_btn)
+        if entry.url:
+            again_btn = Gtk.Button(icon_name="edit-redo-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Cargar URL para volver a descargar / cambiar configuración")
+            again_btn.add_css_class("flat")
+            again_btn.connect("clicked", lambda *_, e=entry: self._retry_from_history(e))
+            row.add_suffix(again_btn)
+
+        self.history_group.add(row)
+        self._history_rows.insert(0, row)
+
+    def _retry_from_history(self, entry: HistoryEntry) -> None:
+        if not entry.url:
+            self._toast("Esta entrada no tiene URL guardada")
+            return
+        self.url_entry.set_text(entry.url)
+        self.url_entry.set_position(-1)
+        self._toast("URL cargada. Ajusta la configuración y pulsa Descargar.")
+        self._on_analyze_clicked()
+
     def _save_history(self) -> None:
         self.cfg["history"] = [
-            {"title": e.title, "path": e.path, "summary": e.summary, "size": e.size}
-            for e in self._history[:30]
+            {"title": e.title, "path": e.path, "summary": e.summary, "size": e.size,
+             "url": e.url, "status": e.status, "error": e.error}
+            for e in self._history[:40]
         ]
         save_config(self.cfg)
 
@@ -1866,7 +1910,23 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.history_group.set_visible(False)
         self._toast("Historial reciente limpiado")
 
-    def _add_history(self, title: str, paths: list[str], summary: str, size: int) -> None:
+    def _add_history(self, title: str, paths: list[str], summary: str, size: int, url: str = "", status: str = "done", error: str = "") -> None:
+        path = paths[0] if paths else ""
+        entry = HistoryEntry(title=title, path=path, summary=summary, size=size, url=url, status=status, error=error)
+        self._history.insert(0, entry)
+        self._append_history_row(entry)
+        while len(self._history_rows) > 15:
+            oldr = self._history_rows.pop()
+            try:
+                self.history_group.remove(oldr)
+            except Exception:
+                pass
+            self._history = self._history[:15]
+        self.history_group.set_visible(True)
+        self._save_history()
+        return
+
+    def _add_history_legacy(self, title: str, paths: list[str], summary: str, size: int) -> None:
         if not paths:
             return
         entry = HistoryEntry(title=title, path=paths[0], summary=summary, size=size)
@@ -2055,21 +2115,83 @@ class ZumoWindow(Adw.ApplicationWindow):
     # Acerca de
     # ------------------------------------------------------------------ #
     def _on_about(self) -> None:
-        about = Adw.AboutDialog(
-            application_name=APP_NAME,
-            application_icon=APP_ID,
-            developer_name="Carlos Yoan",
-            version=APP_VERSION,
-            comments="Descargador sencillo de vídeo y audio con yt-dlp.\n"
-                     "Elige la calidad, el formato y si quieres solo el audio.",
-            debug_info=(
-                f"yt-dlp {current_ytdlp_version()}\n"
-                f"GTK {Gtk.MAJOR_VERSION}.{Gtk.MINOR_VERSION}.{Gtk.MICRO_VERSION}\n"
-                f"libadwaita {Adw.MAJOR_VERSION}.{Adw.MINOR_VERSION}.{Adw.MICRO_VERSION}\n"
-                f"Python {sys.version.split()[0]}"
-            ),
+        dialog = Adw.Dialog(content_width=520, content_height=520)
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title="Acerca de Zumo"))
+        toolbar.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
+        icon = Gtk.Image.new_from_icon_name(APP_ID)
+        icon.set_pixel_size(96)
+        icon.set_halign(Gtk.Align.CENTER)
+        box.append(icon)
+
+        name = Gtk.Label(label=f"{APP_NAME} {APP_VERSION}")
+        name.add_css_class("title-1")
+        box.append(name)
+
+        desc = Gtk.Label(
+            label="Descarga vídeos y audio con yt-dlp.\nElige calidad, formato y modo (vídeo/audio) de forma sencilla.",
+            justify=Gtk.Justification.CENTER, wrap=True)
+        desc.add_css_class("dim-label")
+        box.append(desc)
+
+        # GitHub link
+        gh_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER, margin_top=4)
+        gh_icon_path = ASSETS_DIR / "github-mark.svg"
+        if gh_icon_path.exists():
+            try:
+                gh_img = Gtk.Image.new_from_file(str(gh_icon_path))
+                gh_img.set_pixel_size(20)
+                gh_box.append(gh_img)
+            except Exception:
+                pass
+        gh_btn = Gtk.Button(label="GitHub")
+        gh_btn.add_css_class("pill")
+        gh_btn.connect("clicked", lambda *_: _open_uri("https://github.com/carlosyoan99/zumo"))
+        gh_box.append(gh_btn)
+        box.append(gh_box)
+
+        # Info
+        info_group = Adw.PreferencesGroup(title="Información", margin_top=8)
+        box.append(info_group)
+        version_row = Adw.ActionRow(title="Versión de Zumo", subtitle=APP_VERSION)
+        info_group.add(version_row)
+        ytdlp_row = Adw.ActionRow(title="Versión de yt-dlp", subtitle=current_ytdlp_version())
+        info_group.add(ytdlp_row)
+        ffmpeg_row = Adw.ActionRow(title="ffmpeg", subtitle=("Disponible" if have_ffmpeg() else "No encontrado"))
+        info_group.add(ffmpeg_row)
+        deno_row = Adw.ActionRow(title="deno", subtitle=("Disponible" if shutil.which("deno") else "No encontrado (recomendado para YouTube)"))
+        info_group.add(deno_row)
+
+        # Debug info visible directly
+        debug_group = Adw.PreferencesGroup(title="Información de depuración", margin_top=8)
+        box.append(debug_group)
+        debug_text = (
+            f"Zumo {APP_VERSION}\n"
+            f"yt-dlp {current_ytdlp_version()}\n"
+            f"GTK {Gtk.MAJOR_VERSION}.{Gtk.MINOR_VERSION}.{Gtk.MICRO_VERSION}\n"
+            f"libadwaita {Adw.MAJOR_VERSION}.{Adw.MINOR_VERSION}.{Adw.MICRO_VERSION}\n"
+            f"Python {sys.version.split()[0]}\n"
+            f"ffmpeg: {'sí' if have_ffmpeg() else 'no'}\n"
+            f"deno: {'sí' if shutil.which('deno') else 'no'}\n"
+            f"Carpeta vídeos: {self.cfg.get('download_dir_video','')}\n"
+            f"Carpeta audio: {self.cfg.get('download_dir_audio','')}"
         )
-        about.present(self)
+        dbg_label = Gtk.Label(label=debug_text, xalign=0, selectable=True, wrap=True)
+        dbg_label.add_css_class("monospace")
+        dbg_label.add_css_class("dim-label")
+        debug_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+        debug_box.append(dbg_label)
+        debug_group.add(debug_box)
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scrolled.set_child(box)
+        toolbar.set_content(scrolled)
+        dialog.set_child(toolbar)
+        dialog.present(self)
 
 
 class ZumoApplication(Adw.Application):
