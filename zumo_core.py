@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.3.0"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -132,6 +132,20 @@ def human_speed(speed: float | None) -> str:
     return f"{value:.1f} GB/s"
 
 
+def _parse_rate_limit(value: str) -> float | None:
+    """Acepta valores como 2M, 500K, 1.5M; devuelve bytes/s o None."""
+    raw = (value or "").strip().upper().replace("B/S", "").replace("BPS", "").replace(" ", "")
+    if not raw:
+        return None
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)([KMGT]?)$", raw)
+    if not m:
+        return None
+    n = float(m.group(1))
+    unit = m.group(2)
+    mult = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}[unit]
+    return n * mult
+
+
 def human_eta(eta: float | None) -> str:
     if eta is None or eta < 0:
         return ""
@@ -158,6 +172,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "last_quality": "best",
     "last_video_container": "mp4",
     "last_audio_format": "mp3_192",
+    "window_width": 760,
+    "window_height": 720,
+    "speed_limit": "",
+    "filename_template": "",
+    "history": [],
 }
 
 COOKIE_BROWSERS: list[tuple[str, str]] = [
@@ -190,6 +209,15 @@ def load_config() -> dict[str, Any]:
     if not isinstance(cfg.get("cookies_file"), str):
         cfg["cookies_file"] = ""
     cfg["max_parallel"] = max(1, min(6, int(cfg.get("max_parallel", 2) or 2)))
+    for k in ("window_width","window_height"):
+        try: cfg[k] = int(cfg.get(k, DEFAULT_CONFIG[k]))
+        except Exception: cfg[k] = DEFAULT_CONFIG[k]
+    cfg["window_width"] = max(400, min(2000, cfg["window_width"]))
+    cfg["window_height"] = max(460, min(2000, cfg["window_height"]))
+    if not isinstance(cfg.get("speed_limit"), str): cfg["speed_limit"] = ""
+    if not isinstance(cfg.get("filename_template"), str): cfg["filename_template"] = ""
+    if not isinstance(cfg.get("history"), list): cfg["history"] = []
+    cfg["history"] = [h for h in cfg["history"] if isinstance(h, dict)][-30:]
     return cfg
 
 
@@ -449,6 +477,8 @@ class DownloadRequest:
     subtitles: bool = False
     cookies_browser: str = ""
     cookies_file: str = ""
+    speed_limit: str = ""
+    filename_template: str = ""
 
     @property
     def summary(self) -> str:
@@ -556,13 +586,18 @@ class DownloadJob:
     def _build_opts(self, download_dir: Path) -> dict[str, Any]:
         req = self.request
         playlist = bool(req.playlist and req.media.is_playlist)
+        tmpl = OUTTMPL_PLAYLIST if playlist else OUTTMPL_SINGLE
+        custom = str(getattr(req, "filename_template", "") or "").strip()
+        if custom:
+            # si no incluye extensión, la añadimos
+            tmpl = custom if ".%(ext)s" in custom else (custom + ".%(ext)s")
         opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
             "logger": _JobLogger(self),
             "paths": {"home": str(download_dir)},
-            "outtmpl": {"default": OUTTMPL_PLAYLIST if playlist else OUTTMPL_SINGLE},
+            "outtmpl": {"default": tmpl},
             "noplaylist": not playlist,
             "continuedl": True,
             "retries": 5,
@@ -572,6 +607,9 @@ class DownloadJob:
             "progress_hooks": [self._progress_hook],
             "postprocessor_hooks": [self._pp_hook],
         }
+        speed = str(getattr(req, "speed_limit", "") or "").strip()
+        if speed:
+            opts["ratelimit"] = _parse_rate_limit(speed)
         if req.cookies_file:
             opts["cookiefile"] = req.cookies_file
         elif req.cookies_browser:

@@ -1,7 +1,9 @@
 """Interfaz gráfica de Zumo (GTK 4 + libadwaita)."""
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -46,6 +48,7 @@ from zumo_core import (  # noqa: E402
     summary_for,
     update_ytdlp_via_pip,
     COOKIE_BROWSERS,
+    DEFAULT_CONFIG,
 )
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -154,8 +157,11 @@ def _open_uri(uri: str) -> None:
 class ZumoWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title=APP_NAME)
-        self.set_default_size(760, 720)
+        w = int(self.cfg.get("window_width", 760) or 760)
+        h = int(self.cfg.get("window_height", 720) or 720)
+        self.set_default_size(w, h)
         self.set_size_request(400, 460)
+        self.connect("close-request", self._on_close_request)
 
         self.cfg: dict[str, Any] = load_config()
         self.media: MediaInfo | None = None
@@ -191,7 +197,10 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._apply_mode_visibility()
         self._set_progress_state("hidden")
         self._update_folder_row()
+        self._load_history()
 
+        self._setup_shortcuts()
+        self._setup_drop_target()
         self.connect("map", self._on_map)
 
     # ------------------------------------------------------------------ #
@@ -220,6 +229,9 @@ class ZumoWindow(Adw.ApplicationWindow):
 
         add("check-updates", lambda: self._check_updates_async(announce=True))
         add("open-folder", self._on_open_download_folder)
+        add("quick-add", self._on_quick_add)
+        add("export-config", self._on_export_config)
+        add("import-config", self._on_import_config)
         add("about", self._on_about)
 
     def _build_ui(self) -> None:
@@ -231,6 +243,9 @@ class ZumoWindow(Adw.ApplicationWindow):
         section1 = Gio.Menu()
         section1.append("Buscar actualización de yt-dlp", "win.check-updates")
         section1.append("Abrir carpeta de descargas", "win.open-folder")
+        section1.append("Agregar varias URLs…", "win.quick-add")
+        section1.append("Exportar configuración…", "win.export-config")
+        section1.append("Importar configuración…", "win.import-config")
         menu.append_section(None, section1)
         section2 = Gio.Menu()
         section2.append("Acerca de Zumo", "win.about")
@@ -536,6 +551,16 @@ class ZumoWindow(Adw.ApplicationWindow):
         )
         self.open_done_row.connect("notify::active", self._on_option_changed)
         options_group.add(self.open_done_row)
+
+        self.speed_row = Adw.EntryRow(title="Límite de velocidad (opcional, ej. 2M, 500K)")
+        self.speed_row.set_text(str(self.cfg.get("speed_limit", "")))
+        self.speed_row.connect("changed", self._on_speed_changed)
+        options_group.add(self.speed_row)
+
+        self.template_row = Adw.EntryRow(title="Plantilla de nombre (avanzado)")
+        self.template_row.set_text(str(self.cfg.get("filename_template", "")))
+        self.template_row.connect("changed", self._on_template_changed)
+        options_group.add(self.template_row)
         page.append(options_group)
 
         # --- Destino ------------------------------------------------------ #
@@ -569,6 +594,11 @@ class ZumoWindow(Adw.ApplicationWindow):
         self.download_btn.set_child(dl_box)
         self.download_btn.connect("clicked", lambda *_: self._on_download_clicked())
         page.append(self.download_btn)
+
+        self.quick_add_btn = Gtk.Button(label="Agregar varias URLs a la cola…")
+        self.quick_add_btn.add_css_class("flat")
+        self.quick_add_btn.connect("clicked", lambda *_: self._on_quick_add())
+        page.append(self.quick_add_btn)
 
         # --- Tarjeta de progreso / resultado ------------------------------ #
         self.progress_card = Gtk.Box(
@@ -680,6 +710,72 @@ class ZumoWindow(Adw.ApplicationWindow):
 
         return page
 
+    def _on_close_request(self, *_args: Any) -> bool:
+        try:
+            w = self.get_width()
+            h = self.get_height()
+            if w > 100 and h > 100:
+                self.cfg["window_width"] = int(w)
+                self.cfg["window_height"] = int(h)
+                save_config(self.cfg)
+        except Exception:
+            pass
+        return False
+
+    def _setup_shortcuts(self) -> None:
+        controller = Gtk.EventControllerKey()
+        controller.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(controller)
+
+    def _on_key_pressed(self, _controller: Gtk.EventControllerKey, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+            # si el foco no está ya en el entry, pegar y analizar
+            focus = self.get_focus()
+            if focus is not self.url_entry:
+                self._on_paste_clicked()
+                return True
+            return False
+        if ctrl and keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if self.media is not None:
+                self._on_download_clicked()
+                return True
+            self._on_analyze_clicked()
+            return True
+        if keyval == Gdk.KEY_Escape:
+            if self.active_item is not None and self.active_item.status == "running":
+                self._cancel_item(self.active_item)
+                return True
+            self.url_entry.set_text("")
+            self.url_entry.grab_focus()
+            return True
+        if ctrl and keyval in (Gdk.KEY_l, Gdk.KEY_L):
+            self.url_entry.grab_focus()
+            self.url_entry.select_region(0, -1)
+            return True
+        return False
+
+    def _setup_drop_target(self) -> None:
+        drop = Gtk.DropTarget.new(str, Gdk.DragAction.COPY)
+        drop.connect("drop", self._on_drop)
+        self.add_controller(drop)
+
+    def _on_drop(self, _target: Gtk.DropTarget, value: Any, _x: float, _y: float) -> bool:
+        text = str(value or "").strip()
+        # puede venir con texto extra; buscamos URL
+        url = None
+        for part in text.replace("\r", " ").replace("\n", " ").split():
+            if part.startswith(("http://", "https://", "www.")):
+                url = part
+                break
+        if not url and ("." in text and " " not in text):
+            url = text
+        if not url:
+            return False
+        self.url_entry.set_text(url)
+        self._on_analyze_clicked()
+        return True
+
     # ------------------------------------------------------------------ #
     # Arranque
     # ------------------------------------------------------------------ #
@@ -688,7 +784,13 @@ class ZumoWindow(Adw.ApplicationWindow):
         GLib.timeout_add(900, self._startup_checks)
 
     def _startup_checks(self) -> bool:
+        missing = []
         if not have_ffmpeg():
+            missing.append("ffmpeg (necesario para unir/convertir)")
+        if not shutil.which("deno"):
+            missing.append("deno (recomendado para YouTube)")
+        if missing:
+            self.ffmpeg_banner.set_title("Falta " + " y ".join(missing) + ".")
             self.ffmpeg_banner.set_revealed(True)
         self._check_updates_async(announce=False)
         return False
@@ -976,6 +1078,116 @@ class ZumoWindow(Adw.ApplicationWindow):
         save_config(self.cfg)
         self.cookies_file_row.set_subtitle("Ninguno")
 
+    def _on_speed_changed(self, row: Adw.EntryRow) -> None:
+        self.cfg["speed_limit"] = row.get_text().strip()
+        save_config(self.cfg)
+
+    def _on_template_changed(self, row: Adw.EntryRow) -> None:
+        self.cfg["filename_template"] = row.get_text().strip()
+        save_config(self.cfg)
+
+    def _on_quick_add(self) -> None:
+        dialog = Adw.Dialog(title="Agregar varias URLs", content_width=560, content_height=420)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                      margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        box.append(Gtk.Label(label="Pega una URL por línea. Se agregarán a la cola con las opciones actuales.", xalign=0, wrap=True))
+        sw = Gtk.ScrolledWindow(vexpand=True, hexpand=True, min_content_height=220)
+        tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+        sw.set_child(tv)
+        box.append(sw)
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Cancelar")
+        cancel.connect("clicked", lambda *_: dialog.close())
+        add_btn = Gtk.Button(label="Agregar a la cola")
+        add_btn.add_css_class("suggested-action")
+        def do_add(*_):
+            buf = tv.get_buffer()
+            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+            urls = []
+            for line in text.replace("\r", "\n").split("\n"):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                # take first token that looks like url
+                for part in line.split():
+                    if part.startswith(("http://", "https://", "www.")) or "." in part:
+                        urls.append(part)
+                        break
+            if not urls:
+                self._toast("No se encontraron URLs")
+                return
+            added = 0
+            for u in urls:
+                try:
+                    nu = normalize_url(u)
+                except Exception:
+                    continue
+                media = MediaInfo(url=nu, title=nu, single_url=nu)
+                request = DownloadRequest(
+                    media=media,
+                    mode=self._mode,
+                    quality=self._selected_quality() if self._mode != "audio" else "best",
+                    container=self._selected_container(),
+                    download_dir=self.cfg["download_dir"],
+                    playlist=False,
+                    embed_metadata=bool(self.embed_row.get_active()),
+                    subtitles=bool(self.subs_row.get_active() and self._mode != "audio"),
+                    cookies_browser=str(self.cfg.get("cookies_browser", "")),
+                    cookies_file=str(self.cfg.get("cookies_file", "")),
+                    speed_limit=str(self.cfg.get("speed_limit", "")),
+                    filename_template=str(self.cfg.get("filename_template", "")),
+                )
+                self._enqueue(request)
+                added += 1
+            dialog.close()
+            self._toast(f"{added} URL(s) agregadas a la cola")
+        add_btn.connect("clicked", do_add)
+        btn_box.append(cancel)
+        btn_box.append(add_btn)
+        box.append(btn_box)
+        dialog.set_child(box)
+        dialog.present(self)
+
+    def _on_export_config(self) -> None:
+        dialog = Gtk.FileDialog(title="Exportar configuración", modal=True, initial_name="zumo-config.json")
+        def done(dlg, result):
+            try:
+                f = dlg.save_finish(result)
+            except GLib.Error:
+                return
+            if not f: return
+            path = f.get_path()
+            if not path: return
+            try:
+                Path(path).write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._toast("Configuración exportada")
+            except Exception as e:
+                self._alert("No se pudo exportar", str(e))
+        dialog.save(self, None, done)
+
+    def _on_import_config(self) -> None:
+        dialog = Gtk.FileDialog(title="Importar configuración", modal=True)
+        def done(dlg, result):
+            try:
+                f = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if not f: return
+            path = f.get_path()
+            if not path: return
+            try:
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("El archivo no contiene una configuración válida")
+                for k, v in data.items():
+                    if k in DEFAULT_CONFIG and isinstance(v, type(DEFAULT_CONFIG[k])):
+                        self.cfg[k] = v
+                save_config(self.cfg)
+                self._toast("Configuración importada. Reinicia Zumo para aplicar todos los cambios.")
+            except Exception as e:
+                self._alert("No se pudo importar", str(e))
+        dialog.open(self, None, done)
+
     def _selected_cookies_browser(self) -> str:
         idx = self.cookies_row.get_selected()
         if 0 <= idx < len(self._cookie_opts):
@@ -1101,6 +1313,8 @@ class ZumoWindow(Adw.ApplicationWindow):
             subtitles=bool(self.subs_row.get_active() and mode != "audio"),
             cookies_browser=str(self.cfg.get("cookies_browser", "")),
             cookies_file=str(self.cfg.get("cookies_file", "")),
+            speed_limit=str(self.cfg.get("speed_limit", "")),
+            filename_template=str(self.cfg.get("filename_template", "")),
         )
         self._enqueue(request)
 
@@ -1402,6 +1616,39 @@ class ZumoWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------ #
     # Historial y apertura de archivos
     # ------------------------------------------------------------------ #
+    def _load_history(self) -> None:
+        for h in reversed(self.cfg.get("history", [])[-20:]):
+            if not isinstance(h, dict):
+                continue
+            path = str(h.get("path", ""))
+            if not path:
+                continue
+            entry = HistoryEntry(title=str(h.get("title","")), path=path, summary=str(h.get("summary","")), size=int(h.get("size",0) or 0))
+            self._history.insert(0, entry)
+            row = Adw.ActionRow(title=Path(entry.path).name or entry.title, subtitle=f"{entry.summary}  ·  {human_size(entry.size)}" if entry.size else entry.summary)
+            row.set_title_lines(1)
+            row.set_subtitle_lines(1)
+            open_btn = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir archivo")
+            open_btn.add_css_class("flat")
+            open_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(p))
+            folder_btn = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Abrir carpeta")
+            folder_btn.add_css_class("flat")
+            folder_btn.connect("clicked", lambda *_, p=entry.path: self._open_file(str(Path(p).parent)))
+            row.add_suffix(open_btn)
+            row.add_suffix(folder_btn)
+            row.set_activatable_widget(open_btn)
+            self.history_group.add(row)
+            self._history_rows.insert(0, row)
+        if self._history_rows:
+            self.history_group.set_visible(True)
+
+    def _save_history(self) -> None:
+        self.cfg["history"] = [
+            {"title": e.title, "path": e.path, "summary": e.summary, "size": e.size}
+            for e in self._history[:30]
+        ]
+        save_config(self.cfg)
+
     def _add_history(self, title: str, paths: list[str], summary: str, size: int) -> None:
         if not paths:
             return
@@ -1421,10 +1668,12 @@ class ZumoWindow(Adw.ApplicationWindow):
         row.set_activatable_widget(open_btn)
         self.history_group.add(row)
         self._history_rows.insert(0, row)
-        while len(self._history_rows) > 5:
-            old = self._history_rows.pop()
-            self.history_group.remove(old)
+        while len(self._history_rows) > 10:
+            oldr = self._history_rows.pop()
+            self.history_group.remove(oldr)
+            self._history = self._history[:10]
         self.history_group.set_visible(True)
+        self._save_history()
 
     def _open_file(self, path: str) -> None:
         try:
