@@ -1947,9 +1947,17 @@ class ZumoApplication(Adw.Application):
         self.connect("window-removed", self._on_window_removed)
 
     def do_activate(self) -> None:
-        if self.window is None:
-            self.window = ZumoWindow(self)
-        self.window.present()
+        try:
+            if self.window is None:
+                self.window = ZumoWindow(self)
+            self.window.present()
+        except Exception:
+            # Si la ventana quedó en mal estado, recrearla.
+            try:
+                self.window = ZumoWindow(self)
+                self.window.present()
+            except Exception:
+                pass
 
     def _on_window_removed(self, _app: Adw.Application, _win: Gtk.Window) -> None:
         # Si no quedan ventanas, salir de verdad.

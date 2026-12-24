@@ -17,7 +17,31 @@ install -Dm644 "$PROJECT_DIR/assets/$APP_ID.svg" "$DATA_HOME/icons/hicolor/scala
 # Lanzador de terminal
 cat > "$BIN_DIR/zumo" <<LAUNCHER
 #!/usr/bin/env bash
-exec python3 "$PROJECT_DIR/zumo.py" "\$@"
+APP_PY="$PROJECT_DIR/zumo.py"
+
+# Si ya hay una instancia, intentar activarla.
+if pgrep -f "\$APP_PY" >/dev/null 2>&1; then
+  gdbus call --session --dest com.carlosyoan.Zumo --object-path /com/carlosyoan/Zumo \
+    --method org.freedesktop.Application.Activate '[]' >/dev/null 2>&1 || true
+  sleep 0.4
+  # Si el proceso sigue vivo pero no hay ventana (instancia zombie), limpiarlo.
+  if pgrep -f "\$APP_PY" >/dev/null 2>&1; then
+    has_window=0
+    if command -v swaymsg >/dev/null 2>&1; then
+      swaymsg -t get_tree 2>/dev/null | grep -q 'com.carlosyoan.Zumo' && has_window=1
+    elif command -v xdotool >/dev/null 2>&1; then
+      xdotool search --class Zumo >/dev/null 2>&1 && has_window=1
+    else
+      has_window=1
+    fi
+    if [ "\$has_window" -eq 0 ]; then
+      pkill -9 -f "\$APP_PY" >/dev/null 2>&1
+      sleep 0.2
+    fi
+  fi
+fi
+
+exec python3 "\$APP_PY" "\$@"
 LAUNCHER
 chmod +x "$BIN_DIR/zumo"
 
