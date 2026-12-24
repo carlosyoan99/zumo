@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.9.0"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -363,7 +363,48 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
         value = entry.get(key)
         if isinstance(value, str) and value.startswith(("http://", "https://")):
             return value
+    ie = entry.get("ie_key")
+    vid = entry.get("id")
+    if ie == "Youtube" and vid:
+        return f"https://www.youtube.com/watch?v={vid}"
     return None
+
+
+def expand_playlist(url: str, cookies_browser: str = "", cookies_file: str = "") -> list[MediaInfo]:
+    """Devuelve una entrada MediaInfo por cada vídeo de la playlist."""
+    url = normalize_url(url)
+    opts = _analysis_opts(cookies_browser, cookies_file)
+    opts["noplaylist"] = False
+    opts["extract_flat"] = "in_playlist"
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        message, detail = friendly_error(exc)
+        raise UserFacingError(f"{message}\n\n{detail}" if detail else message) from exc
+    if not info:
+        raise UserFacingError("No se pudo leer la playlist.")
+    entries = info.get("entries") if info.get("_type") in ("playlist", "multi_video") else [info]
+    result: list[MediaInfo] = []
+    total = len([e for e in (entries or []) if e])
+    for i, entry in enumerate(entries or [], start=1):
+        if not entry:
+            continue
+        entry_url = _entry_url(entry) or url
+        result.append(MediaInfo(
+            url=entry_url,
+            title=entry.get("title") or f"Elemento {i}",
+            uploader=entry.get("uploader") or entry.get("channel") or info.get("uploader") or "",
+            duration=entry.get("duration"),
+            thumbnail_url=_pick_thumbnail(entry) or _pick_thumbnail(info),
+            is_playlist=False,
+            playlist_count=total,
+            extractor=entry.get("ie_key") or info.get("extractor_key") or "",
+            single_url=entry_url,
+        ))
+    if not result:
+        raise UserFacingError("La playlist no contiene vídeos descargables.")
+    return result
 
 
 def analyze(url: str, cookies_browser: str = "", cookies_file: str = "") -> MediaInfo:

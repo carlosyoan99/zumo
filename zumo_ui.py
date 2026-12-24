@@ -49,6 +49,7 @@ from zumo_core import (  # noqa: E402
     update_ytdlp_via_pip,
     COOKIE_BROWSERS,
     DEFAULT_CONFIG,
+    expand_playlist,
 )
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -1493,19 +1494,69 @@ class ZumoWindow(Adw.ApplicationWindow):
             dialog.connect("response", on_resp)
             dialog.present(self)
             return
+
+        # Si es playlist completa, expandir en trabajos individuales para paralelizar.
+        if request.playlist and request.media.is_playlist:
+            self._toast("Leyendo la playlist para agregarla a la cola…")
+            def worker():
+                try:
+                    items = expand_playlist(request.media.url, request.cookies_browser, request.cookies_file)
+                    GLib.idle_add(self._enqueue_playlist_items, request, items)
+                except Exception as e:
+                    msg = str(e)
+                    GLib.idle_add(self._toast, f"No se pudo leer la playlist: {msg[:160]}")
+            threading.Thread(target=worker, name="zumo-expand-playlist", daemon=True).start()
+            return
+
+        self._enqueue_single(request)
+
+    def _enqueue_playlist_items(self, request: DownloadRequest, items: list[MediaInfo]) -> bool:
+        count = 0
+        skipped = 0
+        for media in items:
+            if self._is_already_downloaded(media.url):
+                skipped += 1
+                continue
+            req = DownloadRequest(
+                media=media,
+                mode=request.mode,
+                quality=request.quality,
+                container=request.container,
+                download_dir=request.download_dir,
+                playlist=False,
+                embed_metadata=request.embed_metadata,
+                subtitles=request.subtitles,
+                cookies_browser=request.cookies_browser,
+                cookies_file=request.cookies_file,
+                speed_limit=request.speed_limit,
+                filename_template=request.filename_template,
+            )
+            self._enqueue_single(req, announce=False)
+            count += 1
+        if count:
+            msg = f"{count} vídeos agregados a la cola"
+            if skipped:
+                msg += f" ({skipped} ya descargados, omitidos)"
+            self._toast(msg)
+        elif skipped:
+            self._toast(f"Todos los vídeos ya estaban descargados ({skipped})")
+        else:
+            self._toast("No se encontraron vídeos para agregar")
+        return False
+
+    def _enqueue_single(self, request: DownloadRequest, announce: bool = True) -> None:
         item = QueueItem(request=request, title=request.media.title, subtitle=request.summary)
-        if request.playlist:
-            item.title = f"{request.media.title} (playlist)"
         item.row = self._make_queue_row(item)
         self.queue_items.append(item)
         self.queue_group.set_visible(True)
         self.queue_hint.set_visible(False)
         running = sum(1 for it in self.queue_items if it.status == "running")
         pending = sum(1 for it in self.queue_items if it.status == "pending")
-        if running >= self._max_parallel:
-            self._toast(f"Agregado a la cola ({pending} en espera)")
-        else:
-            self._toast("Descarga agregada")
+        if announce:
+            if running >= self._max_parallel:
+                self._toast(f"Agregado a la cola ({pending} en espera)")
+            else:
+                self._toast("Descarga agregada")
         self._drain_queue()
 
     def _make_queue_row(self, item: QueueItem) -> Adw.ActionRow:
