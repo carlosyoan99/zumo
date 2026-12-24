@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -179,6 +179,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "speed_limit": "",
     "filename_template": "",
     "history": [],
+    "downloaded_urls": [],
 }
 
 COOKIE_BROWSERS: list[tuple[str, str]] = [
@@ -225,6 +226,9 @@ def load_config() -> dict[str, Any]:
     if not isinstance(cfg.get("filename_template"), str): cfg["filename_template"] = ""
     if not isinstance(cfg.get("history"), list): cfg["history"] = []
     cfg["history"] = [h for h in cfg["history"] if isinstance(h, dict)][-30:]
+    if not isinstance(cfg.get("downloaded_urls"), list):
+        cfg["downloaded_urls"] = []
+    cfg["downloaded_urls"] = [u for u in cfg["downloaded_urls"] if isinstance(u, str)][-500:]
     return cfg
 
 
@@ -679,6 +683,17 @@ class DownloadJob:
         if (eta is None or eta <= 0) and speed and total > downloaded:
             eta = (total - downloaded) / speed
         phase = {"vídeo": "Descargando vídeo…", "audio": "Descargando audio…", "archivo": "Descargando…"}[label]
+        playlist_index = info.get("playlist_index")
+        playlist_count = info.get("n_entries") or info.get("playlist_count")
+        # Algunos extractores dan n_entries=None
+        try:
+            playlist_index = int(playlist_index) if playlist_index is not None else None
+        except Exception:
+            playlist_index = None
+        try:
+            playlist_count = int(playlist_count) if playlist_count is not None else None
+        except Exception:
+            playlist_count = None
         return {
             "phase": phase,
             "label": label,
@@ -688,6 +703,8 @@ class DownloadJob:
             "eta": eta,
             "downloaded": downloaded,
             "total": total,
+            "playlist_index": playlist_index,
+            "playlist_count": playlist_count,
         }
 
     def _progress_hook(self, d: dict[str, Any]) -> None:
@@ -716,6 +733,9 @@ class DownloadJob:
                 total = max(total, downloaded)
                 self._streams[key] = {"downloaded": total, "total": total}
                 payload = self._progress_payload(info, 0, None)
+            # reset per-file stream counters so next playlist item starts fresh
+            with self._lock:
+                self._streams.clear()
             self._emit("progress", **payload)
 
     def _pp_hook(self, d: dict[str, Any]) -> None:

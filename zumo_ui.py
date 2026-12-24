@@ -1306,6 +1306,15 @@ class ZumoWindow(Adw.ApplicationWindow):
         g_dl.add(template_row)
         self.template_row = template_row
 
+        template_help = Adw.ActionRow(
+            title="Ayuda de nombrado",
+            subtitle="Usa campos de yt-dlp entre %(... )s. Ej.: %(title).80B [%(id)s].%(ext)s\n"
+                     "Útiles: %(title)s, %(id)s, %(uploader)s, %(upload_date)s, %(playlist_index)s, %(ext)s.\n"
+                     "Si dejas vacío, Zumo usa un nombre seguro automático."
+        )
+        template_help.set_subtitle_lines(4)
+        g_dl.add(template_help)
+
         notify_row = Adw.SwitchRow(title="Notificar al terminar", subtitle="Muestra una notificación del sistema",
                                    active=bool(self.cfg.get("notify_done", True)))
         notify_row.connect("notify::active", self._on_option_changed)
@@ -1413,7 +1422,33 @@ class ZumoWindow(Adw.ApplicationWindow):
         )
         self._enqueue(request)
 
-    def _enqueue(self, request: DownloadRequest) -> None:
+    def _is_already_downloaded(self, url: str) -> bool:
+        return url in set(self.cfg.get("downloaded_urls", []))
+
+    def _mark_downloaded(self, url: str) -> None:
+        urls = [u for u in self.cfg.get("downloaded_urls", []) if isinstance(u, str)]
+        if url not in urls:
+            urls.append(url)
+        self.cfg["downloaded_urls"] = urls[-500:]
+        save_config(self.cfg)
+
+    def _enqueue(self, request: DownloadRequest, force: bool = False) -> None:
+        if not force and self._is_already_downloaded(request.media.url):
+            dialog = Adw.AlertDialog(
+                heading="Esta descarga ya se realizó",
+                body=f"“{request.media.title}” ya se descargó antes.\n\n¿Quieres volver a descargarla?",
+            )
+            dialog.add_response("cancel", "No descargar")
+            dialog.add_response("download", "Descargar de nuevo")
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+            dialog.set_response_appearance("download", Adw.ResponseAppearance.SUGGESTED)
+            def on_resp(dlg, response):
+                if response == "download":
+                    self._enqueue(request, force=True)
+            dialog.connect("response", on_resp)
+            dialog.present(self)
+            return
         item = QueueItem(request=request, title=request.media.title, subtitle=request.summary)
         if request.playlist:
             item.title = f"{request.media.title} (playlist)"
@@ -1528,6 +1563,10 @@ class ZumoWindow(Adw.ApplicationWindow):
             eta = payload.get("eta")
             downloaded = payload.get("downloaded") or 0
             total = payload.get("total") or 0
+            playlist_index = payload.get("playlist_index")
+            playlist_count = payload.get("playlist_count")
+            if playlist_index and playlist_count and playlist_count > 1:
+                phase = f"{phase} (elemento {playlist_index} de {playlist_count})"
             detail_parts = []
             if speed:
                 detail_parts.append(human_speed(speed))
@@ -1598,6 +1637,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             self.stats_right.set_label("")
             self._last_paths = paths
         self._add_history(title, paths, summary, size)
+        self._mark_downloaded(item.request.media.url)
         self._notify_done(title)
         if self.cfg.get("open_folder_done") and paths:
             self._open_file(str(Path(paths[0]).parent))
