@@ -24,7 +24,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 APP_NAME = "Zumo"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.1"
 APP_ID = "com.carlosyoan.Zumo"
 
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "zumo"
@@ -199,6 +199,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "filename_template": "",
     "history": [],
     "downloaded_urls": [],
+    "pending_queue": [],
 }
 
 COOKIE_BROWSERS: list[tuple[str, str]] = [
@@ -248,6 +249,9 @@ def load_config() -> dict[str, Any]:
     if not isinstance(cfg.get("downloaded_urls"), list):
         cfg["downloaded_urls"] = []
     cfg["downloaded_urls"] = [u for u in cfg["downloaded_urls"] if isinstance(u, str)][-500:]
+    if not isinstance(cfg.get("pending_queue"), list):
+        cfg["pending_queue"] = []
+    cfg["pending_queue"] = [x for x in cfg["pending_queue"] if isinstance(x, dict)][-200:]
     return cfg
 
 

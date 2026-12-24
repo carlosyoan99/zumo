@@ -219,6 +219,7 @@ class ZumoWindow(Adw.ApplicationWindow):
         self._set_progress_state("hidden")
         self._update_folder_row()
         self._load_history()
+        self._restore_pending_queue()
 
         self._setup_shortcuts()
         self._setup_drop_target()
@@ -660,6 +661,11 @@ class ZumoWindow(Adw.ApplicationWindow):
                 self.cfg["window_width"] = int(w)
                 self.cfg["window_height"] = int(h)
                 save_config(self.cfg)
+        except Exception:
+            pass
+        # Guardar cola pendiente para poder reanudar luego.
+        try:
+            self._save_pending_queue()
         except Exception:
             pass
         # Cancelar trabajos activos para que no queden hilos bloqueando el cierre.
@@ -1557,6 +1563,7 @@ class ZumoWindow(Adw.ApplicationWindow):
                 self._toast(f"Agregado a la cola ({pending} en espera)")
             else:
                 self._toast("Descarga agregada")
+        self._save_pending_queue()
         self._drain_queue()
 
     def _make_queue_row(self, item: QueueItem) -> Adw.ActionRow:
@@ -1775,6 +1782,7 @@ class ZumoWindow(Adw.ApplicationWindow):
             self._show_active_item(next_running)
         else:
             self.active_item = None
+        self._save_pending_queue()
         self._drain_queue()
         # si no queda nada corriendo ni pendiente, dejar la última tarjeta visible (done/error)
 
@@ -1947,6 +1955,53 @@ class ZumoWindow(Adw.ApplicationWindow):
             for e in self._history[:40]
         ]
         save_config(self.cfg)
+
+    def _save_pending_queue(self) -> None:
+        pending = []
+        for item in self.queue_items:
+            if item.status in ("pending", "running"):
+                r = item.request
+                pending.append({
+                    "url": r.media.url,
+                    "title": r.media.title,
+                    "mode": r.mode,
+                    "quality": r.quality,
+                    "container": r.container,
+                    "download_dir": r.download_dir,
+                    "playlist": bool(r.playlist),
+                    "embed_metadata": bool(r.embed_metadata),
+                    "subtitles": bool(r.subtitles),
+                    "cookies_browser": r.cookies_browser,
+                    "cookies_file": r.cookies_file,
+                    "speed_limit": r.speed_limit,
+                    "filename_template": r.filename_template,
+                })
+        self.cfg["pending_queue"] = pending[-200:]
+        save_config(self.cfg)
+
+    def _restore_pending_queue(self) -> None:
+        items = self.cfg.get("pending_queue", []) or []
+        if not items:
+            return
+        # Convertir en entradas de historial interrumpidas para reanudar manualmente.
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            url = str(it.get("url", ""))
+            if not url:
+                continue
+            title = str(it.get("title") or url)
+            entry = HistoryEntry(
+                title=title, path="", summary="Descarga interrumpida", size=0,
+                url=url, status="error", error="Interrumpida al cerrar la app. Puedes reintentar."
+            )
+            self._history.insert(0, entry)
+            self._append_history_row(entry)
+        self.cfg["pending_queue"] = []
+        save_config(self.cfg)
+        if self._history_rows:
+            self.history_group.set_visible(True)
+            self._save_history()
 
     def _clear_recent_history(self) -> None:
         for row in list(self._history_rows):
